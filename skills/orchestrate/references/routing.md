@@ -13,10 +13,10 @@ overrides global `~/.acpx/config.json` settings (`agents`, `mcpServers`, etc.).
 
 | Worker | `acpx` Agent (`~/.acpx/config.json`) | Effort Config Key | Notes |
 | --- | --- | --- | --- |
-| `codex` | `codex` (`codex-acp`) | `reasoning_effort` | Supports `--model` and `reasoning_effort` (`low`/`medium`/`high`/`xhigh`/`max`, subject to model options). |
-| `claude` | `claude` (`claude-agent-acp`) | `effort` | Claude Code on the executor, configured for API mode there (its own API key, model, and quota; no wrapper needed). Medium-complexity work only; never assign `hard` tier. Effort values (`low`/`medium`/`high`/`max`, subject to model options). `acpx` isolates Claude user settings by default (`settingSources: ["project", "local"]`), which drops the API `env` in the executor's `~/.claude/settings.json` and fails with `Authentication required` (verified). `acpx-dispatch` therefore exports `ACPX_CLAUDE_INCLUDE_USER_SETTINGS=1` for `claude` unless it is already set; raw `acpx` calls must set it too. Keep the executor's user-level Claude settings free of hooks, plugins, or a global `CLAUDE.md` that would make the worker orchestrate. |
-| `grok` | `grok` (`grok agent stdio`) | `reasoning_effort` | Supports `--model` and `reasoning_effort` (`low`/`medium`/`high`/`xhigh`). Configure directly as `["grok", "agent", "stdio"]` in `~/.acpx/config.json` (do not wrap in `env ...`, which breaks `acpx`'s built-in Grok auth detection). |
-| `agy` | `agy` (`agy acp` or built-in `antigravity`) | `thought_level` | Model fixed by agy's own settings; omit `--model`. `thought_level` (`low`/`medium`/`high`/`xhigh`) is advertised by the adapter; usually leave the default. |
+| `codex` | `codex` (`codex-acp`) | `reasoning_effort` | Primary backend worker and `hard`-tier second brain. Supports `--model` and `reasoning_effort` (`low`/`medium`/`high`/`xhigh`/`max`, subject to model options). |
+| `claude` | `claude` (`claude-agent-acp`) | `effort` | Claude Code on the executor, configured for API mode there (its own API key, model, and quota; no wrapper needed); the user may call it `cc-api`, but the worker name is `claude`. Low-priority odd jobs only; never assign `hard` tier. Effort values (`low`/`medium`/`high`/`max`, subject to model options). `acpx` isolates Claude user settings by default (`settingSources: ["project", "local"]`), which drops the API `env` in the executor's `~/.claude/settings.json` and fails with `Authentication required` (verified). `acpx-dispatch` therefore exports `ACPX_CLAUDE_INCLUDE_USER_SETTINGS=1` for `claude` unless it is already set; raw `acpx` calls must set it too. Keep the executor's user-level Claude settings free of hooks, plugins, or a global `CLAUDE.md` that would make the worker orchestrate. |
+| `grok` | `grok` (`grok agent stdio`) | `reasoning_effort` | Low-priority odd jobs and live web/X lookups. Supports `--model` and `reasoning_effort` (`low`/`medium`/`high`/`xhigh`). Configure directly as `["grok", "agent", "stdio"]` in `~/.acpx/config.json` (do not wrap in `env ...`, which breaks `acpx`'s built-in Grok auth detection). |
+| `agy` | `agy` (`agy acp` or built-in `antigravity`) | `thought_level` | Primary frontend and writing worker. Writable tasks only in a worktree (`in-place` is refused). Model fixed by agy's own settings; omit `--model`. `thought_level` (`low`/`medium`/`high`/`xhigh`) is advertised by the adapter; usually leave the default. |
 
 ## Permissions
 
@@ -101,11 +101,15 @@ advertised by the adapter/model):
 | Worker | `hard` | `complex` | `simple` |
 | --- | --- | --- | --- |
 | `codex` | `xhigh` | `high` | `medium` |
+| `agy` | `high` | adapter default | adapter default |
 | `claude` | — | `high` | adapter default |
-| `grok` | `high` | `high` | adapter default |
+| `grok` | — | `high` | adapter default |
 
 `codex` at `hard` tier is the second brain (read-only cross-checks); `complex`
-handles both medium and complex implementation.
+handles both medium and complex backend implementation. `agy` runs frontend and
+writing at `complex` with its default `thought_level`; raise it to `high` only for a
+hard frontend task. `claude` and `grok` are low-priority odd-job workers and default
+to `simple`; use `complex` only when a chore genuinely needs it.
 
 How to pass model and effort in `acpx`:
 
@@ -139,6 +143,7 @@ instructions, which the orchestrator follows first. Example mapping using placeh
 ```markdown
 - `orchestrate` 模型映射：
   - `codex`: hard=`<codex-strongest-model>` (reasoning_effort=medium), complex=`<codex-main-model>` (high), simple=`<codex-fast-model>` (medium)
+  - `agy`: 模型由 agy 自身设置决定（不传 --model）
   - `grok`: simple=`<grok-fast-model>`
-  - `claude`: all=`<claude-api-model>` (high)
+  - `claude`: all=`<claude-api-model>`
 ```

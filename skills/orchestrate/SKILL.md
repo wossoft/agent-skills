@@ -2,8 +2,9 @@
 name: orchestrate
 description: >
   Make Claude the orchestrator for non-trivial work: Claude scopes, splits,
-  dispatches, and verifies, while ACP coding agents (Codex, Claude Code in API
-  mode, Grok, Antigravity) on an executor machine do the implementation. Workers
+  dispatches, and verifies, while ACP coding agents on an executor machine do the
+  implementation: Codex for backend, Antigravity for frontend and writing, and
+  Claude Code in API mode and Grok for low-priority odd jobs. Workers
   run through acpx (Agent Client Protocol), reached via the computer MCP's
   run_command. Use for implementation, refactoring, diagnosis, research, or bulk
   chores; the default is to dispatch and spread work across workers rather than
@@ -40,11 +41,11 @@ ToolSearch if they are deferred).
   pass that absolute path to `acpx-dispatch`.
 - **Long commands.** Start `acpx-dispatch run|revise` with `run_command`
   `background: true`. That allows up to 21600 seconds, while the foreground limit is
-  1800. Keep the returned job id. Do other orchestration work in the meantime, such as
-  dispatching more tasks or reviewing finished ones. Collect the result with
-  `command_job` (`wait_seconds` up to 50), and use `stop: true` only to abandon a run.
-  Short commands (`git diff`, `report`, `status`, checks under two minutes) run in
-  the foreground.
+  1800. Keep the returned job id, and start a watcher for it right away (see
+  [Waiting for workers](#waiting-for-workers)). Do other orchestration work in the
+  meantime, such as dispatching more tasks or reviewing finished ones. Use
+  `command_job` `stop: true` only to abandon a run. Short commands (`git diff`,
+  `report`, `progress`, `status`, checks under two minutes) run in the foreground.
 - **Preflight** once per session:
   `command -v acpx acpx-dispatch jq git && acpx --version`. If `acpx-dispatch` is
   missing, call it by path from the executor's checkout of this skill. You can also
@@ -74,32 +75,37 @@ the list above. If the edit is not on it, write a task file.
 Route by strength. [references/routing.md](references/routing.md) has the `acpx`
 adapters, permissions, tiers, and personal overrides.
 
-| Worker | Give it |
-| --- | --- |
-| `codex` | Medium and complex reasoning-heavy code at the default `complex` tier: backend, APIs, databases, migrations, core business logic, complex refactors, root-cause diagnosis, and tests that protect business rules. At `hard` tier it is the second brain: a read-only second opinion, architecture cross-check, or plan review (via read-only `exec`), not an implementer. |
-| `claude` | Claude Code in API mode on the executor, with its own config and quota. At the default `complex` tier: frontend and UI components, docs, README, reports, skills and prompts, copy, and scoped implementation. Do not give it hard tasks or `hard` tier. |
-| `grok` | Medium-complexity implementation at the default `complex` tier, and fast work that needs live web and X context: bulk mechanical edits, renames, wiring, fixtures, i18n strings, config housekeeping, dependency and version checks and bumps, small scripts (`simple` tier), current package or API facts, and summaries of logs and files. It is also a parallel read-only reviewer. |
-| `agy` | Web research, visual/design review, and document and media conversion. |
+| Worker | Priority | Give it |
+| --- | --- | --- |
+| `codex` | primary | Backend at the default `complex` tier: APIs, databases, migrations, core business logic, server-side refactors, root-cause diagnosis, and tests that protect business rules. At `hard` tier it is also the second brain: a read-only second opinion, architecture cross-check, or plan review (via read-only `exec`). |
+| `agy` | primary | Frontend and all writing work: pages, UI components, styles, client-side state and API binding, docs, README, reports, skills and prompts, copy, web research, and visual/design review. Writable tasks run only in a worktree. |
+| `claude` | low (odd jobs) | Claude Code in API mode on the executor (also called `cc-api`), with its own config and quota. Temporary, small, self-contained chores only: bulk mechanical edits, renames, fixtures, config housekeeping, small scripts, and summaries of logs and files. `simple` tier by default; never `hard`. |
+| `grok` | low (odd jobs) | Temporary chores like `claude`, plus quick lookups that need live web or X context: current package or API facts and dependency version checks. `simple` tier by default. |
 
 Spread the load:
 
-- Do not funnel everything to Codex. Give Codex the complex, reasoning-heavy part.
-  Send the medium, mechanical, UI, and docs parts of the same task to `grok` and
-  `claude` in parallel. Give each one distinct file ownership and put the shared
-  contract in every task file. Example: a feature becomes `codex` backend +
-  `claude` frontend + `grok` wiring, fixtures, and strings.
-- When the preferred worker is already busy and the task fits another, give it to
-  an idle worker instead of queueing.
+- Split a feature by role: `codex` takes the backend and `agy` takes the frontend
+  and docs, dispatched in parallel. Give each one distinct file ownership and put the
+  shared contract (endpoints, request/response shapes, types) in every task file.
+- `claude` and `grok` are low-priority helpers. Call them only for small, peripheral
+  chores that would otherwise wait in a primary worker's queue or clutter its
+  task, such as fixtures, renames, i18n strings, or version checks. Do not give them
+  core backend or frontend work, and do not route a task to them just because they
+  are idle. If they are unavailable, fold the chore into the primary worker's task or
+  do it yourself if it is small.
+- When `codex` or `agy` is busy, queue its next core task rather than shifting it to
+  a low-priority worker. Hand over across roles only if the primary worker is
+  unavailable or failing.
 - For hard diagnosis or review, run two read-only workers in parallel (for example
-  `codex` at `hard` tier and `grok`, both via read-only `exec`) and compare their
-  findings.
+  `codex` at `hard` tier and `agy` for a frontend or doc angle, or `grok` as a cheap
+  extra opinion, all via read-only `exec`) and compare their findings.
 - Chore task files can be a few lines. Template overhead is not a reason to take
   work back.
 
 Rules:
 
 - The `claude` worker is not self-dispatch. It runs on the executor with a separate
-  API config and quota, so use it freely for UI and docs.
+  API config and quota.
 - Dispatch without asking when the task falls in a role above. Dispatch independent
   subtasks in the same turn, each as its own background job.
 - If a worker's adapter or CLI is unavailable or failing, fall back to another
@@ -156,9 +162,15 @@ delegate independent work such as routes or layouts, and defer API binding.
    - If the script is unavailable, run the raw `acpx` commands in routing.md on the
      executor.
 3. Long runs and control (all on the executor via `run_command`):
-   - Poll the background job with `command_job`. For more detail on a named session,
-     run `acpx --cwd "$WT" <worker> status -s "$TASK"` (`running` = healthy;
-     `no-session` exits 0) or tail the run's `events-<n>.jsonl`.
+   - Wait with a watcher, as described in
+     [Waiting for workers](#waiting-for-workers). To see how far a run has got (for
+     yourself, or when the user asks), run
+     `acpx-dispatch progress "$TASK" --repo "$REPO"` in the foreground. It prints the
+     round, elapsed time, seconds since the last event, the worker's latest plan, its
+     last tool calls, the tail of its current output, and the changed files. Answer
+     progress questions from this, not from "still running". For the ACP session
+     itself, `acpx --cwd "$WT" <worker> status -s "$TASK"` (`running` = healthy;
+     `no-session` exits 0).
    - Cancel an active named session cooperatively with
      `acpx --cwd "$WT" <worker> cancel -s "$TASK"` (`cancelled: false` exits 0 if
      nothing is active). Wait for the background job to finish before reviewing.
@@ -166,6 +178,43 @@ delegate independent work such as routes or layouts, and defer API binding.
      `4` no session, `5` permission denied (only when all permission requests were
      denied and 0 approved), `130` interrupted. `acpx-dispatch` adds `6` for a
      read-only violation. Do not auto-retry `3` or `5`.
+
+## Waiting for workers
+
+A background `run_command` job does not notify the session when it ends, and
+`command_job` only answers when asked. Do not guess a re-check interval with
+`ScheduleWakeup`, and do not leave the user to ask whether a worker is done. Instead,
+for every background dispatch job, start a **watcher subagent** in the same turn.
+This skill authorizes that spawn.
+
+- Use the Agent tool with `subagent_type: "general-purpose"`, `model: "haiku"`, in
+  the background, described as `watch <task>`. One watcher per job.
+- Its prompt, filled in:
+
+  ```text
+  Load mcp__computer__command_job with ToolSearch ("select:mcp__computer__command_job").
+  Then call command_job with job_id "<job id>" and wait_seconds 50, over and over,
+  until the job is no longer running. Do nothing else: no other tools, no stop,
+  no analysis. When it has ended, reply with exactly two lines:
+    DONE <task> exit=<exit code>
+    <the first output line that starts with "== acpx-dispatch", or "none">
+  If it is still running after 45 calls, reply "RUNNING <task>" and stop.
+  ```
+
+- When a watcher returns `DONE`, read the full result with
+  `acpx-dispatch report "$TASK" --repo "$REPO"` (or `command_job` once), then review.
+  When it returns `RUNNING`, run `progress`; if the last event is recent, start a new
+  watcher; if the worker has been silent for over 15 minutes, check
+  `acpx ... status` and decide whether to cancel.
+- Parallel dispatches get parallel watchers. End the turn after dispatching and
+  starting watchers if there is nothing else to do: each watcher's completion
+  wakes the session.
+- If the Agent tool is unavailable, fall back to polling `command_job` yourself.
+  Codex at `high` takes about 10–15 minutes on a first round, and revisions often take
+  longer. Check first near that estimate, then every few minutes.
+- When the user may be away (for example they said so, or the run is long), send a
+  short `PushNotification` when all the dispatches they are waiting on have finished
+  or one has failed, if that tool is available.
 
 ## Accept and integrate
 

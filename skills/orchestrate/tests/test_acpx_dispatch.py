@@ -34,8 +34,11 @@ if body:
     subprocess.run(['bash', '-c', body], cwd=cwd, check=False)
 def upd(u):
     print(json.dumps({'jsonrpc': '2.0', 'method': 'session/update', 'params': {'update': u}}))
+upd({'sessionUpdate': 'plan', 'entries': [{'content': 'old step', 'status': 'pending'}]})
+upd({'sessionUpdate': 'plan', 'entries': [{'content': 'write code', 'status': 'completed'},
+                                          {'content': 'run tests', 'status': 'in_progress'}]})
 upd({'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': 'preamble'}})
-upd({'sessionUpdate': 'tool_call', 'title': 'edit'})
+upd({'sessionUpdate': 'tool_call', 'title': 'edit', 'kind': 'edit'})
 upd({'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': '## 改动文件\n'}})
 upd({'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': 'ok'}})
 print(json.dumps({'jsonrpc': '2.0', 'id': 3, 'result': {'stopReason': 'end_turn'}}))
@@ -165,6 +168,23 @@ class DispatchTests(unittest.TestCase):
         r = self.dispatch('run', 'cc-api', 't1', str(self.task), '--repo', str(self.repo))
         self.assertEqual(r.returncode, 2)
         self.assertIn('不支持的 worker', r.stderr)
+
+    def test_progress_reports_running_round_and_finished_state(self):
+        self.dispatch('run', 'codex', 't1', str(self.task), '--repo', str(self.repo), FAKE_BODY='echo hi > new.txt')
+        r = self.dispatch('progress', 't1', '--repo', str(self.repo))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn('已结束', r.stdout)
+        # 模拟运行中：去掉本轮最终汇报
+        (self.run_dir('t1') / 'final-1.md').unlink()
+        r = self.dispatch('progress', 't1', '--repo', str(self.repo))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn('第 1 轮：运行中', r.stdout)
+        self.assertIn('[in_progress] run tests', r.stdout)
+        self.assertNotIn('old step', r.stdout)
+        self.assertIn('共 1 次', r.stdout)
+        self.assertIn('  edit edit', r.stdout)
+        self.assertIn('## 改动文件\nok', r.stdout)
+        self.assertIn('?? new.txt', r.stdout)
 
     def test_propagates_acpx_exit_code(self):
         r = self.dispatch('run', 'codex', 't1', str(self.task), '--repo', str(self.repo), FAKE_RC='3')

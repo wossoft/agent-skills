@@ -15,6 +15,7 @@ usage() {
   acpx-dispatch run <worker> <任务名> <提示词文件> [选项]
   acpx-dispatch revise <任务名> <提示词文件> [--repo <路径>] [--timeout <秒>] [--ttl <秒>]
   acpx-dispatch report <任务名> [--repo <路径>]   重新打印最近一轮的汇总
+  acpx-dispatch progress <任务名> [--repo <路径>] 运行中的进度：时长、最近活动、计划、最近工具调用、最新输出、当前改动
   acpx-dispatch --install                          软链到 $INSTALL_TARGET
 
 worker: $WORKERS
@@ -31,7 +32,7 @@ run 选项:
   --ttl <秒>          会话后台进程空闲存活时间，默认 3600（保证验收期间返工仍续用原会话）
 
 产物目录: $RUNS_HOME/<仓库名>/<任务名>/
-  meta.env  events-<轮次>.jsonl  stderr-<轮次>.log  final-<轮次>.md  （final.md 指向最近一轮）
+  meta.env  started-<轮次>  events-<轮次>.jsonl  stderr-<轮次>.log  final-<轮次>.md  （final.md 指向最近一轮）
 退出码: 同 acpx（0 完成，1 错误，3 超时，4 无会话，5 权限全部被拒，130 中断）；
   2 参数错误；6 只读任务改动了工作区。
 EOF
@@ -101,6 +102,7 @@ send_round() {
   while IFS= read -r f; do perms+=("$f"); done < <(perm_flags "$MODE")
   [ "$MODE" = read-only ] && before=$(snapshot "$CWD")
   local start; start=$(date +%s)
+  echo "$start" > "$RUN/started-$round"
   acpx --cwd "$CWD" --format json "${perms[@]}" --suppress-reads --timeout "$TIMEOUT" --ttl "$TTL" \
     ${MODEL_ARGS[@]+"${MODEL_ARGS[@]}"} "$WORKER" "$@" > "$events" 2> "$errlog" < /dev/null
   rc=$?
@@ -246,6 +248,44 @@ cmd_report() {
   summarize "${ROUND:-1}" "?" "?"
 }
 
+# 运行中的进度快照：轮次、时长、最近活动、计划、最近工具调用、最新输出与当前改动。只读，可随时调用。
+cmd_progress() {
+  [ $# -ge 1 ] || { usage; exit 2; }
+  local task=$1; shift
+  parse_common "$@"
+  load_run "$task" "$REPO"
+  local n=0 f k
+  for f in "$RUN"/events-*.jsonl; do
+    [ -e "$f" ] || continue
+    k=${f##*/events-}; k=${k%.jsonl}
+    [[ $k =~ ^[0-9]+$ ]] && [ "$k" -gt "$n" ] && n=$k
+  done
+  [ "$n" -gt 0 ] || { echo "== $WORKER/$TASK：尚未开始发送提示词"; return 0; }
+  local events="$RUN/events-$n.jsonl" now; now=$(date +%s)
+  local started; started=$(cat "$RUN/started-$n" 2>/dev/null || date -r "$events" +%s)
+  local last; last=$(date -r "$events" +%s)
+  if [ -e "$RUN/final-$n.md" ]; then
+    echo "== $WORKER/$TASK 第 $n 轮：已结束（acpx-dispatch report 查看汇总）"
+  else
+    echo "== $WORKER/$TASK 第 $n 轮：运行中，已 $(( (now - started) / 60 ))m$(( (now - started) % 60 ))s，最近活动 $(( now - last ))s 前 mode=$MODE"
+  fi
+  local plan; plan=$(jq -rRn '[inputs | fromjson? | select(.params.update.sessionUpdate? == "plan")] | last
+    | .params.update.entries? // [] | map("  [\(.status // "?")] \(.content // "")") | join("\n")' "$events" 2>/dev/null)
+  [ -n "$plan" ] && { echo "-- 计划（最近一次）"; echo "$plan"; }
+  jq -rRn '[inputs | fromjson? | select(.params.update.sessionUpdate? == "tool_call") | .params.update]
+    | "-- 工具调用（共 \(length) 次，最近 8 次）",
+      (.[-8:][] | "  \(.kind // "-") \(.title // "" | gsub("\n"; " ") | .[0:160])")' "$events" 2>/dev/null
+  local tail_text; tail_text=$(jq -rjRn '
+    [inputs | fromjson?] | (map(.params.update.sessionUpdate? // "" | test("^tool_call")) | rindex(true) // -1) as $i
+    | .[$i+1:] | map(select(.params.update.sessionUpdate? == "agent_message_chunk")
+                    | .params.update.content.text? // "") | join("") | .[-400:]' "$events" 2>/dev/null)
+  [ -n "$tail_text" ] && { echo "-- 最新输出（末尾 400 字）"; echo "$tail_text"; }
+  if [ "$MODE" != read-only ]; then
+    echo "-- 当前改动"
+    git -C "$CWD" status --short
+  fi
+}
+
 case ${1:-} in
   -h|--help|"") usage; exit 0 ;;
   --install)
@@ -256,5 +296,6 @@ case ${1:-} in
   run) shift; cmd_run "$@" ;;
   revise) shift; cmd_revise "$@" ;;
   report) shift; cmd_report "$@" ;;
-  *) die "未知命令: ${1}（run / revise / report）" ;;
+  progress) shift; cmd_progress "$@" ;;
+  *) die "未知命令: ${1}（run / revise / report / progress）" ;;
 esac
