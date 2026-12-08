@@ -26,7 +26,13 @@ if 'sessions' in args and 'new' in args:
     print('[acpx] created session x')
     print(json.dumps({'action': 'session_ensured', 'created': True, 'name': 'x'}))
     sys.exit(0)
+if 'sessions' in args and 'close' in args:
+    print(json.dumps({'action': 'session_closed', 'name': args[-1]}))
+    sys.exit(0)
 if 'set' in args:
+    if os.environ.get('FAKE_FAIL_SET'):
+        print(json.dumps({'jsonrpc': '2.0', 'id': None, 'error': {'message': 'Invalid config value'}}))
+        sys.exit(1)
     print(json.dumps({'action': 'config_set', 'configId': args[-4], 'value': args[-3]}))
     sys.exit(0)
 body = os.environ.get('FAKE_BODY', '')
@@ -183,6 +189,31 @@ class DispatchTests(unittest.TestCase):
         self.assertIn('  edit edit', r.stdout)
         self.assertIn('## 改动文件\nok', r.stdout)
         self.assertIn('?? new.txt', r.stdout)
+
+    def test_failed_set_option_rolls_back_worktree_and_session(self):
+        r = self.dispatch('run', 'codex', 't1', str(self.task), '--repo', str(self.repo), '--effort', 'bad',
+                          FAKE_FAIL_SET='1')
+        self.assertEqual(r.returncode, 2)
+        self.assertIn('已回滚', r.stderr)
+        self.assertFalse((self.root / 'repo-wt' / 't1').exists())
+        self.assertFalse(self.run_dir('t1').exists())
+        self.assertNotIn('agent/t1', self.git('branch').stdout)
+        self.assertTrue(any('sessions' in c and 'close' in c for c in self.calls()))
+
+    def test_report_is_read_only_and_preserves_running_state(self):
+        self.dispatch('run', 'codex', 't1', str(self.task), '--repo', str(self.repo))
+        final_path = self.run_dir('t1') / 'final-1.md'
+        final_path.write_text('preserved-final')
+        r = self.dispatch('report', 't1', '--repo', str(self.repo))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn('preserved-final', r.stdout)
+        self.assertEqual(final_path.read_text(), 'preserved-final')
+        # 模拟运行中：删掉 final-1.md 后调用 report 不应重新生成该文件
+        final_path.unlink()
+        r = self.dispatch('report', 't1', '--repo', str(self.repo))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn('## 改动文件\nok', r.stdout)
+        self.assertFalse(final_path.exists())
 
     def test_propagates_acpx_exit_code(self):
         r = self.dispatch('run', 'codex', 't1', str(self.task), '--repo', str(self.repo), FAKE_RC='3')

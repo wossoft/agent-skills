@@ -1,28 +1,19 @@
 ---
 name: orchestrate
 description: >
-  Make Antigravity the single user-facing orchestrator for non-trivial work:
-  Antigravity scopes, decomposes, defines cross-module contracts, dispatches
-  tasks in parallel to local ACP workers (codex, claude, agy) via
-  acpx-dispatch, tracks asynchronous progress, verifies diffs and checks
-  hands-on, integrates patches, and delivers the final report. Handle small
-  clear edits (single file, roughly 20 lines or fewer) and pure Q&A directly.
+  Coordinate non-trivial engineering work from Codex, Antigravity, or Claude
+  Code. The current user-facing session owns task breakdown, dispatch via
+  acpx-dispatch, low-cost subagent progress tracking for every batch, acceptance,
+  revisions, integration, and delivery. Handle small clear edits and Q&A directly.
 ---
 
 # Orchestrate
 
-Antigravity 是用户唯一对接的总控，负责需求范围、任务拆分、跨模块契约、本机并发派发、异步跟踪、实证验收、补丁合入与最终交付。用户在执行过程中补充的新要求，由 Antigravity 同步给受影响的 worker。
+用户在哪个客户端发起编排，当前直接和用户对话的会话就是本轮唯一编排者。按自己的 [客户端执行指南](references/hosts.md) 启动后台派发和巡检，按下文完成拆解、契约、验收和交付。收到新要求时及时同步给受影响的 worker。
 
-## 总控定位与“克制代写”铁律
+编排者、ACP worker 和巡检是本轮任务中分配的角色。收到 ACP 任务单的会话遵守 Worker 契约；接到巡检任务的 subagent 只跟踪进度。若用户要求在另一会话接手已在运行的任务，先核对已有任务名、工作区和运行状态，再继续推进，避免重复派发。
 
-**默认派发原则**：遇到非平凡任务时，先问“交给哪个 worker”，而不是“自己怎么写”。Antigravity 只保留以下 4 类工作：
-
-1. **需求澄清、任务拆解、架构决策与跨模块契约定义**（整理后写入任务单）。
-2. **验收审查、补丁合入、主工作区复验与最终汇报**（亲自看 diff、亲自跑检查）。
-3. **改起来比写任务单更快的极小改动**：单文件、约 20 行以内、意图完全清晰。只要涉及跨文件（≥2 个文件）或超过约 20 行，即便处于连续多轮追改且主工作区已有未提交改动，也应派发（优先串行走 `claude --mode in-place`），不得借口“已有未提交改动”而滑向主控代写。
-4. **必须由主控接手的收尾**：强依赖对话隐含上下文且无法落盘的任务，或同一 worker 连续两次修订仍失败后的接手修复。
-
-动手修改任何业务代码前，必须对照上述 4 条自检；只要不符合，立即写任务单派发。若因特殊情况主控自行编写了实质性代码，最终交付汇报中必须说明未派发原因。
+先读仓库规则、查看 `git status`，按需用 `rg` 定位入口、相关文件和检查命令。边界明确就派发，细读留给 worker。契约或风险不清时，仅补查影响拆分和验收的部分，必要时通过 `acpx-dispatch` 派只读调研。纯问答和写任务单反而更慢的局部小改动（如单文件少量修改）由编排者直接处理；跨文件改动、需要独立验证或可并行拆分的任务一律派发。即使目标 worker 与当前编排者属于同一客户端，需要 worktree 隔离、并发执行或独立上下文时，仍应通过 `acpx-dispatch` 派发。
 
 ## Worker 能力路由与并发分工
 
@@ -50,13 +41,12 @@ Antigravity 是用户唯一对接的总控，负责需求范围、任务拆分�
 - **独立边界才并发**：只有可独立验收的任务才同一回合并发派发。同一仓库的并发写任务必须各占独立 `worktree`，并明确互不重叠的文件所有权。
 - **前端大任务按视觉/工程并行拆单**：同一前端需求若同时包含视觉/样式重构与数据接入或多页适配，优先按互不重叠的文件边界拆成 `agy`（核心 UI 组件视觉与响应式样式）+ `claude`（状态逻辑、API 绑定、其余页面批量适配）双路并发，避免 `agy` 单点积压、`claude` 空转。
 - **高风险任务交叉印证**：面对复杂架构拍板或疑难排障，可同一回合并行派发两个 `--mode read-only` worker（例如 `codex` `hard` + `claude` 或 `agy`）交叉对比结论。
-- **故障降级**：某个 worker 不可用或失败时，保留其已有产出，按能力邻近降级切换替代 worker，最后才由 Antigravity 接手。
-- **严禁递归派发**：worker 只完成自己的任务并直接向主控回报。每份任务单底部必须完整保留 [任务模板](references/task-template.md) 中的 `Worker 契约`。
+- **严禁递归派发**：worker 只完成自己的任务并直接向编排者回报。每份任务单底部必须完整保留 [任务模板](references/task-template.md) 中的 `Worker 契约`。
 
 ## 本机派发与沙箱约定
 
-1. **会话前置检查**：每次新会话首次编排执行一次 `command -v acpx jq git && acpx --version`，确认目标 worker 可用且 `acpx-dispatch` 可调用（优先 PATH 中的 `acpx-dispatch`，否则直接调用本 skill 下的 `scripts/acpx-dispatch`）。只有仓库或工具链位于远程机器时才阅读 [远程执行说明](references/remote-executor.md)。遇到复杂路由或易踩坑的派发前，按需查阅 [实战经验沉淀](references/lessons.md)。
-2. **落盘任务单**：通过 `git -C "$REPO" rev-parse --path-format=absolute --git-path orchestrate` 获取任务单目录（主 worktree 下通常为 `$REPO/.git/orchestrate/`）。为任务取短 slug 名称 `TASK`（匹配 `^[a-z0-9][a-z0-9._-]*$`，不含 `/`），基于 [任务模板](references/task-template.md) 用 `write_file` 直接写入 `$TASK.md`（无需为此走非沙箱 shell）。
+1. **会话前置检查**：首次编排时用 `command -v acpx jq git && acpx --version` 检查本机工具，确认 `acpx-dispatch` 可调用（优先 PATH，否则调用本 skill 下的 `scripts/acpx-dispatch`）。只有仓库或工具链位于远程机器时才阅读 [远程执行说明](references/remote-executor.md)。遇到复杂路由或易踩坑的派发前，按需查阅 [实战经验沉淀](references/lessons.md)。
+2. **落盘任务单**：通过 `git -C "$REPO" rev-parse --path-format=absolute --git-path orchestrate` 获取任务单目录（主 worktree 下通常为 `$REPO/.git/orchestrate/`）。为任务取短 slug 名称 `TASK`（匹配 `^[a-z0-9][a-z0-9._-]*$`，不含 `/`），基于 [任务模板](references/task-template.md) 写入 `$TASK.md`。
 3. **按需选择执行模式**：
 
    ```bash
@@ -71,33 +61,15 @@ Antigravity 是用户唯一对接的总控，负责需求范围、任务拆分�
    ```
 
    - `worktree` 只包含 `HEAD` 上的版本，不包含主工作区未提交改动。**严禁**为了凑 `worktree` 而擅自 `git commit` 或 `git stash` 用户现有改动；可将所需上下文写入任务单，或确认安全后串行使用 `--mode in-place`。
+   - 派发原地或只读任务前，记录执行目录的 `HEAD`、暂存和未暂存改动、未跟踪文件哈希，用于验收。
    - 原地模式下 `codex` 原生写路径可能绕过权限策略，边界敏感时一律用 `worktree`。
-4. **Antigravity 沙箱与命令形态规范**：
-   - `acpx-dispatch` 需要创建同级目录 worktree（`$REPO-wt/<task>`）、写入 `$TMPDIR/acpx-dispatch`、读取 `~/.acpx/config.json` 并调用本机 ACP 进程/网络，因此调用 `acpx-dispatch`、`acpx` 以及针对 `$WT` 的 `git`/验证命令时设置 `BypassSandbox: true`。
-   - 保持单条非沙箱命令职责单一，使用字面参数直接调用（如 `acpx-dispatch run ...`、`acpx-dispatch progress ...`、`acpx-dispatch report ...`），避免 `$(...)`、`env` 或用 `&&` 把无关步骤拼进同一条命令，确保命令前缀稳定可自动放行。
 
-## 异步跟踪、进度管控与 Subagent 协同
+## 后台派发与进度追踪
 
-### 全局进度看板
-
-编排启动时立即调用 `update_steps` 建立清晰阶段清单（例如：拆解与契约确认 → 并发派发 → 进度跟踪 → 逐项验收与验证 → 合入主工作区并复验 → 清理与交付），每完成一个阶段同步刷新状态并简短告知用户。
-
-### 模式 A：原生后台事件唤醒（默认主路径）
-
-1. 启动 `acpx-dispatch run` 或 `revise` 时，使用 `run_command` 的后台参数：`WaitMsBeforeAsync: 500`、`NotificationTimeoutSeconds: 300`（5 分钟巡检提醒）、`BypassSandbox: true`。可独立验收的多个任务在同一回合内并发调用 `run_command` 启动。
-2. 并发派发完成后，若当前没有其他可并行处理的独立工作，**立即结束本回合等待系统自动唤醒**。**严禁**使用 `sleep` 或死循环轮询。
-3. **唤醒处理**：
-   - 任务结束时，系统自动把退出码与汇总输出推送回主会话并唤醒你。
-   - 若任务运行超过 `NotificationTimeoutSeconds` 仍未完成，系统会触发超时提醒；此时对仍在运行的任务执行一次 `acpx-dispatch progress <task> --repo <repo>`，依据真实输出（轮次、已耗时、距上次活动秒数、最新计划、最近工具调用、当前改动文件）向用户汇报进展并判断健康度。
-   - 若某任务超过 15 分钟无新事件活动，调用 `acpx --cwd <wt> <worker> status -s <task>` 检查会话状态；确需终止时使用 `acpx --cwd <wt> <worker> cancel -s <task>` 协作取消，等待后台任务退出后再检查已有成果。
-
-### 模式 B：轻量 Subagent 巡检与初审（多任务 / 长链路可选）
-
-当同时运行 ≥3 个长任务，或用户要求专人持续聚合多 worker 进度与预审材料时，可用 `invoke_subagent` 启动轻量跟踪助手：
-
-- **调用方式**：`TypeName: "self"`、`Model: "flash_lite"`（需阅读大段 diff 摘要时用 `"flash"`），分配清晰 `Role`（如 `Dispatch Progress Tracker`）。
-- **职责范围**：对指定任务列表运行 `acpx-dispatch progress` / `report`，或只读收集 `$WT` 的 `git status` / `git diff --stat` 摘要，整理成结构化简报回传主控。若需周期性巡检，必须使用 `schedule` 工具而非 shell `sleep`。注意后台 `run_command` 任务的 `manage_task` 归属主会话，subagent 通过 `acpx-dispatch progress/report` 与产物目录读取状态。
-- **权限边界**：Subagent 绝不能替代主控做最终验收放行、合入补丁、取消活跃会话或修改业务代码。
+1. 用客户端的后台命令能力启动 `acpx-dispatch run` 或 `revise`。独立任务并发启动，`run` 使用新任务名，`revise` 沿用原任务名。编排者按任务保留后台命令 ID，用它获取真实退出码和输出。命令若已同步退出，直接记录工具返回的结果。
+2. **每批派发后启动一个低成本 subagent 负责进度巡检**（并行批次或预计耗时较长的任务必启；极短单任务可按需跳过）。同批并发任务共用一个巡检。返工和新增任务交给仍活跃的巡检，已结束且仍需跟进时再启动一个新的。只传绝对仓库路径、任务名、派发脚本路径、运行记录目录配置（如 `ACPX_DISPATCH_HOME` 有覆盖）和巡检职责。各客户端的模型、等待方式与调用约定见 [客户端执行指南](references/hosts.md)。
+3. 巡检用 `acpx-dispatch progress <task> --repo <repo>` 查看活动，启动时尚无记录则等下一轮。首次观察到有效状态、状态变化、出现错误或持续无活动时回报任务名、轮次及证据。按客户端指南的等待方式以合理间隔（如 30–60 秒）检查，由编排者通知停止；若巡检提前退出且无需续跟，不必强行重启。巡检仅执行只读操作，禁止修改文件，也不调用 `report`、修订、取消或合入。
+4. 编排者可并行准备验收。根据后台命令状态逐项验收，命令退出即处理，不等整批跑完。巡检显示的「已结束」只代表最终汇报文件已生成，不替代后台命令的真实退出码。命令退出后可用 `acpx-dispatch report` 重读本轮汇总（只读展示，不改写产物；`rc=?` 只是占位）。进度长时间无变化时核对真实命令状态和本轮 stderr，再决定是否继续等待或接手。若巡检工具或低成本模型不可用，编排者接手 `progress` 并说明降级。所有任务验收完成后通知仍活跃的巡检退出，再结束当前回合。
 
 ### 退出码判读
 
@@ -112,27 +84,29 @@ Antigravity 是用户唯一对接的总控，负责需求范围、任务拆分�
 
 遇到 `3`、`5`、`6` 时**严禁盲目自动重试**，必须先读取产物日志和改动现场查明原因再决策。
 
+若在首轮提示发送前就因会话或配置错误退出（`sessions new` 与参数设置失败时脚本会自动回滚本次新建的 worktree、分支、会话与记录），依据命令输出修正原因并确认无活跃进程后重派；若回滚未完全清理，保留现场并用新任务名重派。`revise` 仅用于已成功配置的可写会话。
+
 ## 实证验收、打回修订与合入
 
 严格执行 [验收与合入](references/review.md) 流程。
 
 ### 反盲信铁律
 
-**绝不只凭退出码 `0` 或 worker 的自述汇总就判定通过**。主控必须逐项核验：
+**绝不只凭退出码 `0` 或 worker 的自述汇总就判定通过**。编排者必须逐项核验：
 1. 实际退出码、`stopReason` 与 ACP 错误/拒绝统计（可用 `acpx-dispatch report <task> --repo <repo>` 重读）。
-2. `git -C <wt> status --short`、`git -C <wt> rev-parse HEAD` 是否仍等于 `BASE`，以及所有修改/新增文件的完整 diff 与内容。
-3. 由 Antigravity 在 `$WT`（原地任务在 `$REPO`）内亲自运行相关构建、类型检查或测试命令。
+2. 核对基线、暂存状态和实际改动。worktree 核对 HEAD、完整 diff 与新增文件；原地和只读任务对照派发前的状态。
+3. 编排者在任务执行目录亲自运行适用的检查；只读任务核对原始证据和验收标准。
 
 ### 决策与收尾
 
-- **验收通过（PASS）**：
+- **验收通过**：只读任务交付结论，原地任务复验当前工作区并关闭命名会话。worktree 任务按以下步骤合入。
   1. 先核对主工作区 `git status --short` 与暂存/未暂存 diff，确认无冲突后再在 `$WT` 生成 `--binary --full-index` 补丁。
   2. 在主工作区执行 `git apply --check` 和 `git apply`（保留用户已有 Git index，不隐式动暂存区）。
-  3. 在主工作区复验检查通过后，**先**执行 `acpx --cwd <wt> <worker> sessions close <task>` 关闭命名会话，**再**移除临时 worktree、临时分支、`orchestrate/` 任务单与临时补丁。
-- **打回修订（REVISION）**：
-  - 存在实质缺口、遗漏或检查失败时，写入 `$REPO/.git/orchestrate/<task>-rev-1.md`，附上失败证据、未满足的验收项，并**重申允许修改的文件范围、禁令与验收标准**，使用 `acpx-dispatch revise <task> <abs-rev-file> --repo <repo>` 在原 worktree 与原会话中后台续跑。
-  - 若同一任务**连续两次修订仍失败**，必须停止继续派发，先关闭会话并诊断根因，再决定切换 worker、主控接手修复或向用户反馈阻塞。
-- **交付汇报**：报告必须明确列出（1）交付结果摘要、（2）各 worker 与主控的分工（若主控写了实质性代码须说明原因）、（3）实际执行的检查命令、执行目录与结果、（4）未验证的运行时/浏览器/设备行为及残余风险。未经用户明确授权，绝不执行 `git commit`、`git push` 或发布操作。
+  3. 在主工作区复验检查通过后，先关闭本任务的命名会话，再清理本任务已确认可丢弃的临时产物。
+- **验收失败**：编排者根据证据在打回和接手之间直接决策，先保留已有产出。
+  - 缺口清晰、适合 worker 继续完成时，写修订单，附失败证据、预期结果、文件范围、禁令和检查命令。可写任务通过 `acpx-dispatch revise <task> <abs-rev-file> --repo <repo>` 在原 worktree 和会话续跑；只读任务重跑时用新任务名。修订完成后重新验收。
+  - 修复更快、涉及编排者负责的契约、worker 不可用或反复失败时，编排者可立即接手。若同类失败重复发生，先查根因，避免盲目再派。动手前确认派发命令已退出；确需终止时，可写会话用 `acpx --cwd <dir> <worker> cancel -s <task>` 协作取消，只读任务通过后台命令工具中断。确认停止后在原隔离 worktree 修复，原地任务保留用户已有改动后在原工作区修复。按同一标准验收并复验。
+- **交付汇报**：报告必须明确列出（1）交付结果摘要、（2）各 worker 与编排者的分工（若编排者写了实质性代码须说明原因）、（3）实际执行的检查命令、执行目录与结果、（4）未验证的运行时/浏览器/设备行为及残余风险。未经用户明确授权，绝不执行 `git commit`、`git push` 或发布操作。
 
 ## 复盘与受控自进化
 
@@ -141,5 +115,5 @@ Antigravity 是用户唯一对接的总控，负责需求范围、任务拆分�
   2. 路由选错 worker 或任务拆分粒度失衡，导致明显返工或阻塞；
   3. 遇到新的 `acpx`、权限模式、`worktree` 或沙箱相关问题；
   4. 用户在执行过程中明确纠正了拆解、派发或验收流程。
-- **提议而非静默改写**：触发时在交付汇报末尾附 **1–3 条最小改动建议**（写清问题现象、根因与拟修改文件），等待用户确认后再执行编辑。**严禁未经用户确认自动修改 skill 文件，也严禁软化主控“默认派发 / 反盲信验收”等核心红线。**
+- **提议而非静默改写**：触发时在交付汇报末尾附 **1–3 条最小改动建议**（写清问题现象、根因与拟修改文件），等待用户确认后再执行编辑。**严禁未经用户确认自动修改 skill 文件，也严禁软化编排者“边界明确即派发 / 反盲信验收”等核心红线。**
 - **分层沉淀**：可跨项目复用的路由经验、提示词避坑与环境备忘，优先精炼写入 [实战经验沉淀](references/lessons.md)（写入前合并去重、清理过时条目，不记录一次性业务项目细节）；仅当核心流程或红线规则本身需要调整时才修改本 `SKILL.md`。用户也可随时通过 `/learn` 触发经验沉淀。

@@ -108,8 +108,7 @@ Choose a tier for the worker's assignment. Use `codex` at `hard` for read-only
 cross-checks and `complex` for independently verifiable complex backend implementation.
 Use `agy` with `--effort medium` for routine visual/styling tweaks or documentation tasks with a defined scope, and `--effort high` for complex visual design or responsive layout craft.
 Use `claude` as the default engineering implementer (including routine frontend logic, API binding, multi-file edits, and `--mode in-place` follow-ups) with its adapter default for ordinary tasks and `--effort high` when the task requires it.
-These settings apply to workers. The main Antigravity orchestrator session uses its own model and
-reasoning settings.
+These settings apply to ACP workers. The user-facing lead uses its current session model and reasoning settings. Progress tracker model selection is described in the [host guide](hosts.md).
 
 How to pass model and effort in `acpx`:
 

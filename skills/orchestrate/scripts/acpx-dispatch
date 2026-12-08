@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # acpx-dispatch：orchestrate 的薄封装。只负责“建 worktree / 建会话 / 设置模式与思考等级 / 发送提示词 /
-# 留存事件流并提取 stopReason 与最终汇报”，验收与合入仍由主 agent 按 references/review.md 手动完成。
+# 留存事件流并提取 stopReason 与最终汇报”，验收与合入仍由编排者按 references/review.md 手动完成。
 set -uo pipefail
 
 RUNS_HOME="${ACPX_DISPATCH_HOME:-${TMPDIR:-/tmp}/acpx-dispatch}"
@@ -87,10 +87,25 @@ expect_action() { # <输出> <action>
   printf '%s\n' "$1" | jq -Re --arg a "$2" 'fromjson? | select(.action? == $a)' >/dev/null 2>&1
 }
 
-set_option() { # <worker> <key> <value>
+rollback_new_run() { # <root> [close_session]
+  local root=$1 close_session=${2:-0}
+  if [ "$close_session" = 1 ]; then
+    acpx --cwd "$CWD" --format json "$WORKER" sessions close "$TASK" >/dev/null 2>&1 || true
+  fi
+  if [ "$MODE" = worktree ]; then
+    git -C "$root" worktree remove --force "$CWD" >/dev/null 2>&1 || true
+    git -C "$root" branch -D "agent/$TASK" >/dev/null 2>&1 || true
+  fi
+  rm -rf "$RUN"
+}
+
+set_option() { # <worker> <key> <value> <root>
   local out
   out=$(acpx --cwd "$CWD" --format json "$WORKER" set "$2" "$3" -s "$TASK" 2>&1)
-  expect_action "$out" config_set || die "设置 $2=$3 失败: $(printf '%s' "$out" | tail -3)"
+  if ! expect_action "$out" config_set; then
+    rollback_new_run "$4" 1
+    die "设置 $2=$3 失败（已回滚）: $(printf '%s' "$out" | tail -3)"
+  fi
   echo "已设置 $2=$3"
 }
 
@@ -117,13 +132,25 @@ send_round() {
   return "$rc"
 }
 
-summarize() { # <轮次> <rc> <耗时>
-  local events="$RUN/events-$1.jsonl" errlog="$RUN/stderr-$1.log" final="$RUN/final-$1.md" stop
+extract_final() { # <events>
   # 最终汇报 = 最后一次工具调用之后的 agent 文本
   jq -rjRn '
     [inputs | fromjson?] | (map(.params.update.sessionUpdate? // "" | test("^tool_call")) | rindex(true) // -1) as $i
     | .[$i+1:] | map(select(.params.update.sessionUpdate? == "agent_message_chunk")
-                    | .params.update.content.text? // "") | join("")' "$events" > "$final" 2>/dev/null
+                    | .params.update.content.text? // "") | join("")' "$1" 2>/dev/null
+}
+
+summarize() { # <轮次> <rc> <耗时> [readonly]
+  local events="$RUN/events-$1.jsonl" errlog="$RUN/stderr-$1.log" final="$RUN/final-$1.md" stop ro=${4:-} final_text=""
+  if [ "$ro" = readonly ]; then
+    if [ -f "$final" ]; then
+      final_text=$(cat "$final")
+    else
+      final_text=$(extract_final "$events")
+    fi
+  else
+    extract_final "$events" > "$final"
+  fi
   stop=$(jq -rR 'fromjson? | select(.result.stopReason?) | .result.stopReason' "$events" 2>/dev/null | tail -1)
   echo "== acpx-dispatch $WORKER/$TASK 第 $1 轮: rc=$2 stopReason=${stop:-无} (${3}s) mode=$MODE"
   echo "产物: $RUN"
@@ -136,8 +163,14 @@ summarize() { # <轮次> <rc> <耗时>
     git -C "$CWD" status --short
     [ "$MODE" = worktree ] && [ "$(git -C "$CWD" rev-parse HEAD)" != "$BASE" ] && echo "!! 警告：worker 擅自创建了提交"
   fi
-  echo "-- 最终汇报"; cat "$final"; echo
-  if { [ "$2" != 0 ] && [ "$2" != "?" ]; } || [ ! -s "$final" ]; then echo "-- stderr 末尾"; tail -20 "$errlog"; fi
+  echo "-- 最终汇报"
+  if [ "$ro" = readonly ]; then
+    printf '%s\n' "$final_text"
+    if { [ "$2" != 0 ] && [ "$2" != "?" ]; } || [ -z "$final_text" ]; then echo "-- stderr 末尾"; tail -20 "$errlog"; fi
+  else
+    cat "$final"; echo
+    if { [ "$2" != 0 ] && [ "$2" != "?" ]; } || [ ! -s "$final" ]; then echo "-- stderr 末尾"; tail -20 "$errlog"; fi
+  fi
 }
 
 load_run() { # <任务名> <仓库>
@@ -215,16 +248,13 @@ cmd_run() {
     "$WORKER" sessions new --name "$TASK" 2>&1)
   if ! expect_action "$out" session_ensured; then
     # 尚未发送任何提示词：回滚本次新建的 worktree、分支与记录，便于修正参数后用同名重试
-    if [ "$MODE" = worktree ]; then
-      git -C "$root" worktree remove --force "$CWD" && git -C "$root" branch -D "agent/$TASK" >/dev/null
-    fi
-    rm -rf "$RUN"
+    rollback_new_run "$root" 0
     die "创建会话失败（已回滚）: $(printf '%s' "$out" | tail -3)"
   fi
   echo "已创建会话 $TASK"
   MODEL_ARGS=()
-  [ -n "$mopt" ] && set_option "$WORKER" mode "$mopt"
-  [ -n "$EFFORT" ] && set_option "$WORKER" "$ekey" "$EFFORT"
+  [ -n "$mopt" ] && set_option "$WORKER" mode "$mopt" "$root"
+  [ -n "$EFFORT" ] && set_option "$WORKER" "$ekey" "$EFFORT" "$root"
   send_round 1 -s "$TASK" -f "$PROMPT"
 }
 
@@ -245,7 +275,7 @@ cmd_report() {
   local task=$1; shift
   parse_common "$@"
   load_run "$task" "$REPO"
-  summarize "${ROUND:-1}" "?" "?"
+  summarize "${ROUND:-1}" "?" "?" readonly
 }
 
 # 运行中的进度快照：轮次、时长、最近活动、计划、最近工具调用、最新输出与当前改动。只读，可随时调用。

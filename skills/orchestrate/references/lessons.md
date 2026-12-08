@@ -16,3 +16,5 @@
 ## acpx 与本机环境备忘
 
 <!-- 记录本机适配器、权限模式、沙箱前缀放行、worktree 隔离等环境实测结论。 -->
+- **[agy 编排者模型档位]** 禁止在担任 `orchestrate` 编排者时使用 `agy` 内置的 `Orchestrator (Neon)` 模式：其强制注入的只读 `<plan_execute_protocol>` 会劫持流程，诱发编排者亲自全量读码并输出万字计划，直接架空 `acpx-dispatch` 派发。编排者默认应使用常规单模型（推荐 `Medium` 档）。
+- **[agy 长卡顿排障]** 若编排者表现为“长时间思考无输出”，优先排查 `~/.gemini/antigravity-cli/cli.log` 是否出现 `connection reset by peer` 静默指数退避重试，先区分本地代理链路断流与模型自身 TTFT 延迟，避免误判。
