@@ -10,9 +10,11 @@ Antigravity 直接与用户对接，担任唯一入口总控，负责需求拆�
 
 ## 安装与前置检查
 
-在本仓库根目录为 Antigravity 安装当前检出的版本（也可直接将本目录软链或复制到 `~/.gemini/skills/orchestrate` 或 `~/.agents/skills/orchestrate`）：[`skills add` 参数说明](https://github.com/vercel-labs/skills/blob/main/docs/commands.md#skills-add)
+在本仓库根目录为 Antigravity 安装当前检出的版本（推荐用软链 `ln -s "$(pwd)/skills/orchestrate" ~/.gemini/skills/orchestrate`，便于配合受控自进化将实战经验直接沉淀到 [references/lessons.md](references/lessons.md) 并通过 Git 留痕；也可复制或使用 [`skills add`](https://github.com/vercel-labs/skills/blob/main/docs/commands.md#skills-add)）：
 
 ```bash
+ln -s "$(pwd)/skills/orchestrate" ~/.gemini/skills/orchestrate
+# 或使用 CLI 安装
 npx skills add ./skills/orchestrate --agent antigravity --global --yes
 ```
 

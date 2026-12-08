@@ -45,7 +45,7 @@ Antigravity 是用户唯一对接的总控，负责需求范围、任务拆分�
 
 ## 本机派发与沙箱约定
 
-1. **会话前置检查**：每次新会话首次编排执行一次 `command -v acpx jq git && acpx --version`，确认目标 worker 可用且 `acpx-dispatch` 可调用（优先 PATH 中的 `acpx-dispatch`，否则直接调用本 skill 下的 `scripts/acpx-dispatch`）。只有仓库或工具链位于远程机器时才阅读 [远程执行说明](references/remote-executor.md)。
+1. **会话前置检查**：每次新会话首次编排执行一次 `command -v acpx jq git && acpx --version`，确认目标 worker 可用且 `acpx-dispatch` 可调用（优先 PATH 中的 `acpx-dispatch`，否则直接调用本 skill 下的 `scripts/acpx-dispatch`）。只有仓库或工具链位于远程机器时才阅读 [远程执行说明](references/remote-executor.md)。遇到复杂路由或易踩坑的派发前，按需查阅 [实战经验沉淀](references/lessons.md)。
 2. **落盘任务单**：通过 `git -C "$REPO" rev-parse --path-format=absolute --git-path orchestrate` 获取任务单目录（主 worktree 下通常为 `$REPO/.git/orchestrate/`）。为任务取短 slug 名称 `TASK`（匹配 `^[a-z0-9][a-z0-9._-]*$`，不含 `/`），基于 [任务模板](references/task-template.md) 用 `write_file` 直接写入 `$TASK.md`（无需为此走非沙箱 shell）。
 3. **按需选择执行模式**：
 
@@ -123,3 +123,13 @@ Antigravity 是用户唯一对接的总控，负责需求范围、任务拆分�
   - 存在实质缺口、遗漏或检查失败时，写入 `$REPO/.git/orchestrate/<task>-rev-1.md`，附上失败证据、未满足的验收项，并**重申允许修改的文件范围、禁令与验收标准**，使用 `acpx-dispatch revise <task> <abs-rev-file> --repo <repo>` 在原 worktree 与原会话中后台续跑。
   - 若同一任务**连续两次修订仍失败**，必须停止继续派发，先关闭会话并诊断根因，再决定切换 worker、主控接手修复或向用户反馈阻塞。
 - **交付汇报**：报告必须明确列出（1）交付结果摘要、（2）各 worker 与主控的分工（若主控写了实质性代码须说明原因）、（3）实际执行的检查命令、执行目录与结果、（4）未验证的运行时/浏览器/设备行为及残余风险。未经用户明确授权，绝不执行 `git commit`、`git push` 或发布操作。
+
+## 复盘与受控自进化
+
+- **触发信号**：仅当本轮编排出现以下任一情况时触发，顺利完成的常规任务不额外展开：
+  1. 同一任务返工 ≥ 2 次；
+  2. 路由选错 worker 或任务拆分粒度失衡，导致明显返工或阻塞；
+  3. 遇到新的 `acpx`、权限模式、`worktree` 或沙箱相关问题；
+  4. 用户在执行过程中明确纠正了拆解、派发或验收流程。
+- **提议而非静默改写**：触发时在交付汇报末尾附 **1–3 条最小改动建议**（写清问题现象、根因与拟修改文件），等待用户确认后再执行编辑。**严禁未经用户确认自动修改 skill 文件，也严禁软化主控“默认派发 / 反盲信验收”等核心红线。**
+- **分层沉淀**：可跨项目复用的路由经验、提示词避坑与环境备忘，优先精炼写入 [实战经验沉淀](references/lessons.md)（写入前合并去重、清理过时条目，不记录一次性业务项目细节）；仅当核心流程或红线规则本身需要调整时才修改本 `SKILL.md`。用户也可随时通过 `/learn` 触发经验沉淀。
