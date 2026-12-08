@@ -13,9 +13,9 @@ overrides global `~/.acpx/config.json` settings (`agents`, `mcpServers`, etc.).
 
 | Worker | `acpx` Agent (`~/.acpx/config.json`) | Effort Config Key | Notes |
 | --- | --- | --- | --- |
-| `codex` | `codex` (`codex-acp`) | `reasoning_effort` | Primary backend worker and `hard`-tier second brain. Supports `--model` and `reasoning_effort` (`low`/`medium`/`high`/`xhigh`/`max`, subject to model options). |
-| `claude` | `claude` (`claude-agent-acp`) | `effort` | Claude Code in API mode, also called `cc-api`. Give it well-scoped module implementation, refactoring, test coverage, and bulk chores. Effort values include `low`, `medium`, `high`, and `max`, subject to model options. See API settings below. |
-| `agy` | `agy` (`agy acp` or built-in `antigravity`) | `thought_level` | Primary frontend and writing worker. Writable tasks only in a worktree (`in-place` is refused). Use the ACP session's model selection, which can differ from the interactive CLI profile. Omit `--model` with the dispatch wrapper. Use `--effort` to select a level exposed by the adapter. |
+| `codex` | `codex` (`codex-acp`) | `reasoning_effort` | Primary complex-backend worker and `hard`-tier second brain. Supports `--model` and `reasoning_effort` (`low`/`medium`/`high`/`xhigh`/`max`, subject to model options). |
+| `claude` | `claude` (`claude-agent-acp`) | `effort` | Claude Code in API mode (`cc-api`), default general engineering implementer. Give it routine frontend engineering (component/page logic, state, forms/tables, API binding, cross-file edits), well-scoped module implementation, routine CRUD, refactoring, test coverage, and bulk chores. Also the default worker for safe serial `--mode in-place` follow-ups when depending on uncommitted main-workspace edits. Effort values include `low`, `medium`, `high`, and `max`, subject to model options. See API settings below. |
+| `agy` | `agy` (`agy acp` or built-in `antigravity`) | `thought_level` | Primary visual-UI and writing worker. Focus on high-visual-craft frontend work (new high-fidelity UI, design systems/palettes, complex responsive/CSS layout & motion, visual review) and documentation/skills/specs; do not route routine frontend logic or bulk multi-file edits here (send those to `claude`). Writable tasks only in a worktree (`in-place` is refused). Use the ACP session's model selection, which can differ from the interactive CLI profile. Omit `--model` with the dispatch wrapper. Use `--effort` to select a level exposed by the adapter. |
 
 ## Permissions
 
@@ -105,10 +105,9 @@ advertised by the adapter/model):
 | `claude` | — | `high` | adapter default |
 
 Choose a tier for the worker's assignment. Use `codex` at `hard` for read-only
-cross-checks and `complex` for independently verifiable backend implementation.
-Pass `--effort medium` to `acpx-dispatch` for routine frontend and writing tasks with a defined scope. Pass `--effort high` for complex visual work or debugging.
-Use `claude` with its adapter default for ordinary tasks and increase effort only
-when the task requires it.
+cross-checks and `complex` for independently verifiable complex backend implementation.
+Use `agy` with `--effort medium` for routine visual/styling tweaks or documentation tasks with a defined scope, and `--effort high` for complex visual design or responsive layout craft.
+Use `claude` as the default engineering implementer (including routine frontend logic, API binding, multi-file edits, and `--mode in-place` follow-ups) with its adapter default for ordinary tasks and `--effort high` when the task requires it.
 These settings apply to workers. The main Antigravity orchestrator session uses its own model and
 reasoning settings.
 
