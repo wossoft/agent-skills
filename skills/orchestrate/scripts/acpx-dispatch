@@ -5,7 +5,7 @@ set -uo pipefail
 
 RUNS_HOME="${ACPX_DISPATCH_HOME:-${TMPDIR:-/tmp}/acpx-dispatch}"
 INSTALL_TARGET="${ACPX_DISPATCH_INSTALL:-$HOME/.local/bin/acpx-dispatch}"
-WORKERS="codex claude grok agy"
+WORKERS="codex claude agy"
 POLICY_RO='{"autoApprove":["read","search"],"defaultAction":"deny"}'
 POLICY_IP='{"autoApprove":["read","search","edit","delete","move"],"defaultAction":"deny"}'
 
@@ -42,7 +42,7 @@ die() { echo "acpx-dispatch: $*" >&2; exit 2; }
 
 effort_key() {
   case $1 in
-    codex|grok) echo reasoning_effort ;;
+    codex) echo reasoning_effort ;;
     claude) echo effort ;;
     agy) echo thought_level ;;
   esac

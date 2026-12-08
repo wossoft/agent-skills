@@ -14,8 +14,7 @@ overrides global `~/.acpx/config.json` settings (`agents`, `mcpServers`, etc.).
 | Worker | `acpx` Agent (`~/.acpx/config.json`) | Effort Config Key | Notes |
 | --- | --- | --- | --- |
 | `codex` | `codex` (`codex-acp`) | `reasoning_effort` | Primary backend worker and `hard`-tier second brain. Supports `--model` and `reasoning_effort` (`low`/`medium`/`high`/`xhigh`/`max`, subject to model options). |
-| `claude` | `claude` (`claude-agent-acp`) | `effort` | Claude Code in API mode, also called `cc-api`. Give it well-scoped implementation of ordinary complexity and bulk chores. Effort values include `low`, `medium`, `high`, and `max`, subject to model options. See API settings below. |
-| `grok` | `grok` (`grok agent stdio`) | `reasoning_effort` | Optional live web/X lookups and supplemental second opinions. Supports `--model` and `reasoning_effort` (`low`/`medium`/`high`/`xhigh`). Register the direct command `["grok", "agent", "stdio"]` so the built-in auth detection works. |
+| `claude` | `claude` (`claude-agent-acp`) | `effort` | Claude Code in API mode, also called `cc-api`. Give it well-scoped module implementation, refactoring, test coverage, and bulk chores. Effort values include `low`, `medium`, `high`, and `max`, subject to model options. See API settings below. |
 | `agy` | `agy` (`agy acp` or built-in `antigravity`) | `thought_level` | Primary frontend and writing worker. Writable tasks only in a worktree (`in-place` is refused). Use the ACP session's model selection, which can differ from the interactive CLI profile. Omit `--model` with the dispatch wrapper. Use `--effort` to select a level exposed by the adapter. |
 
 ## Permissions
@@ -53,11 +52,10 @@ and `agy` write files. Also switch the adapter's own `mode` config option:
 | `codex` | `mode=read-only` | adapter default (caveat) | Default `agent` mode writes without asking; `read-only` blocks writes. |
 | `claude` | `mode=default` | `mode=default` | Default `auto` mode writes and runs shell without asking; `default` routes edits and shell through the policy (edits approved, shell denied in-place). Avoid `plan`: it ends turns with `ExitPlanMode` instead of the report. |
 | `agy` | `mode=plan` | not supported | `default` writes without asking; `plan` blocks writes (it may write a plan file under `~/.gemini`). Use a worktree for writable tasks. |
-| `grok` | — (no `mode` option) | adapter default (caveat) | Writes via ACP `fs/write_text_file`, which the read-only flags deny. |
 
 Set the mode with `--config-option mode=<value>` on `exec`, or
 `acpx --cwd <dir> --format json <worker> set mode <value> -s "$TASK"` after
-`sessions new`. In-place caveat: for `codex` and `grok` the native write path may
+`sessions new`. In-place caveat: for `codex` the native write path may
 bypass the policy; prefer a worktree when the boundary matters. Strict isolation of
 adapter MCP tools still needs an OS sandbox.
 
@@ -105,14 +103,13 @@ advertised by the adapter/model):
 | `codex` | `xhigh` | `high` | `medium` |
 | `agy` | `high` | `high` | `medium` |
 | `claude` | — | `high` | adapter default |
-| `grok` | — | `high` | adapter default |
 
 Choose a tier for the worker's assignment. Use `codex` at `hard` for read-only
 cross-checks and `complex` for independently verifiable backend implementation.
 Pass `--effort medium` to `acpx-dispatch` for routine frontend and writing tasks with a defined scope. Pass `--effort high` for complex visual work or debugging.
 Use `claude` with its adapter default for ordinary tasks and increase effort only
-when the task requires it. Use the adapter's default for most `grok` lookups.
-These settings apply to workers. The main Codex session uses its own model and
+when the task requires it.
+These settings apply to workers. The main Antigravity orchestrator session uses its own model and
 reasoning settings.
 
 How to pass model and effort in `acpx`:
@@ -134,7 +131,6 @@ Register adapters in `~/.acpx/config.json`:
   "agents": {
     "codex": { "argv": ["codex-acp"] },
     "claude": { "argv": ["claude-agent-acp"] },
-    "grok": { "argv": ["grok", "agent", "stdio"] },
     "agy": { "argv": ["agy", "acp"] }
   }
 }
@@ -148,13 +144,12 @@ for raw calls when those credentials are needed. Keep enabled hooks and global
 Claude guidance compatible with the worker's limited assignment.
 
 Personal tier -> model ID mappings and role overrides belong in the user's own global
-agent rules (for example `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`) or repository
+agent rules (for example `~/.gemini/GEMINI.md`, `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`) or repository
 instructions, which the orchestrator follows first. Example mapping using placeholders:
 
 ```markdown
 - `orchestrate` 模型映射：
   - `codex`: hard=`<codex-strongest-model>` (reasoning_effort=medium), complex=`<codex-main-model>` (high), simple=`<codex-fast-model>` (medium)
   - `agy`: 模型由 agy 自身设置决定（不传 --model）
-  - `grok`: simple=`<grok-fast-model>`
   - `claude`: all=`<claude-api-model>`
 ```

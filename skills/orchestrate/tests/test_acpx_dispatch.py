@@ -122,8 +122,6 @@ class DispatchTests(unittest.TestCase):
             self.assertIn('exec', call)
             self.assertEqual(call[call.index('--config-option') + 1], mode)
             self.assertIn('--no-terminal', call)
-        r = self.dispatch('run', 'grok', 'ro-grok', str(self.task), '--repo', str(self.repo), '--mode', 'read-only')
-        self.assertNotIn('--config-option', self.calls()[-1])
 
     def test_read_only_violation_exits_6(self):
         (self.repo / 'base').write_text('dirty\n')
