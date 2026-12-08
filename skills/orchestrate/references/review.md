@@ -1,98 +1,40 @@
-# Review and integration
+# 验收与合入
 
-Run every command in this file on the executor machine through the computer MCP's
-`run_command` (`dir: "$REPO"`). `$WT`, `/tmp`, and the run artifacts exist only
-there. Files in `$REPO` itself can also be read on the host through the shared mount.
+Git、ACP 和项目检查应在 worktree 所在机器上运行。`WT` 为 worker 的 worktree，`BASE` 为创建时的提交，两者均见 `acpx-dispatch` 输出或运行记录的 `CWD`、`BASE`。
 
-## Review
+## 验收
 
-1. Check the exit code (`0` done, `1` error, `2` bad args, `3` timeout,
-   `4` no session, `5` permission denied, `6` read-only violation from
-   `acpx-dispatch`, `130` interrupted), the `stopReason`, ACP errors/denials, and the
-   worker's final report, all printed by `acpx-dispatch` (also in the run's
-   `final.md` and `events-<n>.jsonl`). Do not rely on exit `0` alone: partial
-   permission denials can still exit `0`, since exit `5` triggers only when all
-   permission requests were denied/cancelled and zero approved. If you called
-   `cancel`, wait for the turn to settle before reviewing. Inspect partial work
-   before deciding anything; never auto-retry timeouts (`3`) or permission
-   failures (`5`).
-2. Read the actual git changes directly:
-   - **Worktree run**: check status, stage intent-to-add so untracked text files
-     appear in the diff, and verify the worker did not create commits on its own:
-     ```bash
-     git -C "$WT" status --short
-     git -C "$WT" add -N . && git -C "$WT" diff HEAD
-     git -C "$WT" rev-parse HEAD   # must still equal $BASE
-     ```
-     An unauthorized commit (`HEAD != $BASE`) is a violation to review carefully.
-   - **In-place run**: compare against the pre-dispatch snapshot (`HEAD`, staged
-     and unstaged diffs, plus hashes of untracked files in scope) — `git status --porcelain`
-     alone cannot distinguish pre-existing user modifications from worker edits.
-   - **Read-only (`exec`) run**: `acpx-dispatch` compares pre/post `git diff HEAD`
-     plus untracked file hashes and exits `6` on any change (`git status --porcelain`
-     alone misses re-edits to already-dirty files); any modification is a violation.
-3. Check scope against the task: unexpected files, dependency or configuration
-   changes, generated files edited by hand, removed user edits, or unauthorized commits.
-4. Check acceptance criteria and real evidence: run project-appropriate checks in `"$WT"`
-   (or `"$REPO"` for in-place) within authorization. Static checks do not prove
-   runtime or visual behavior.
-5. Decide `PASS`, `REVISION`, or `ESCALATE`. Request revisions for behavior,
-   regression, security, scope, or failed required checks, not style preferences.
+1. 读取任务的实际退出码、`stopReason`、ACP 错误和报告。退出 `0` 时仍可能有部分权限请求被拒绝。`3` 表示超时，`5` 表示有权限请求且全部被拒绝，`6` 表示脚本检测到只读任务改动了工作区。先检查部分成果和原因，再决定是否继续。
+2. 查看实际改动。可写 worktree 执行 `git -C "$WT" status --short`，确认 `git -C "$WT" rev-parse HEAD` 仍等于 `BASE`，并查看已跟踪文件和未跟踪文件的内容。原地任务按派发前记录的 `HEAD`、已暂存和未暂存 diff 以及未跟踪文件哈希核对。只读任务结合脚本的前后快照与报告验收。
+3. 检查范围、用户已有改动、生成文件及验收标准。Codex 在 worktree 内运行相关验证，原地任务则在原工作区运行。根据失败证据决定接受、修订或反馈阻塞。
 
-## Integrate a worktree run
+## 应用补丁
 
-Stage all changes (including new and binary files) inside `"$WT"`, write a binary
-patch against `$BASE`, and apply to `"$REPO"` only after verifying clean application:
+验收通过后，确认 worker worktree 中的改动已审查，再在该 worktree 的索引中暂存改动，包括新文件、删除和二进制文件。`ACCEPTED_PATHS` 是非空 Bash 数组，填入相对于仓库根目录的确切文件路径。重命名应填入新旧两条路径。确认 `BASE`、`WT` 和 `REPO` 指向本任务的基线、worker worktree 和交付工作区。
 
 ```bash
+PATCH=$(mktemp "${TMPDIR:-/tmp}/orchestrate-${TASK}.XXXXXX") &&
 git -C "$WT" add -A &&
-git -C "$WT" diff --cached --binary "$BASE" > "/tmp/$TASK.patch" &&
-git -C "$REPO" apply --3way "/tmp/$TASK.patch"
+git --literal-pathspecs -C "$WT" diff --cached --binary --full-index "$BASE" -- "${ACCEPTED_PATHS[@]}" > "$PATCH"
 ```
 
-Notes on `git apply --3way`: it implies `--index`, so it updates `"$REPO"`'s index,
-errors if affected paths in `"$REPO"` already have staged vs working-tree mismatches,
-and may leave 3-way conflict markers or unmerged index entries. Review the combined
-diff and run the relevant checks in `"$REPO"` before cleanup.
-
-Only AFTER patch generation, `git apply`, and checks in `"$REPO"` succeed, close
-the ACP session BEFORE removing `"$WT"` (sessions are scoped by absolute `--cwd "$WT"`),
-then remove the worktree and temporary branch:
+应用前检查补丁只覆盖已验收改动，同时用 `git status --short` 和暂存、未暂存 diff 核对主工作区。补丁若触及用户已改动的路径，先在隔离环境核对并形成基于现有内容的补丁。确认已有内容可以保全，再执行以下命令。
 
 ```bash
-acpx --cwd "$WT" <worker> sessions close "$TASK" &&
-git -C "$REPO" worktree remove --force "$WT" &&
-git -C "$REPO" branch -D "agent/$TASK"
+git -C "$REPO" apply --check "$PATCH" &&
+git -C "$REPO" apply "$PATCH"
 ```
 
-If patch generation, `apply`, or checks fail (or the result is not integrated yet),
-keep `"$WT"` and `"agent/$TASK"` intact and say so in the report.
+保留用户的 Git index。`git apply --3way` 会隐式使用 `--index`，三方冲突留在隔离环境处理。预检或应用失败时，保留 worker worktree 和补丁，明确冲突路径。合入后检查主工作区的 diff 和暂存状态，并运行相关项目检查。
 
-Global maintenance (only with user authorization, never per-task): `acpx <worker> sessions prune`
-matches closed records across **all repositories** for that adapter, not just
-`"$REPO"`. Always preview with `--dry-run` first:
-`acpx <worker> sessions prune --dry-run --older-than 14 --include-history`.
-
-## Revision
-
-Continue the existing worktree/checkout and named ACP session:
+主工作区验证成功后，先关闭当前任务的命名会话，再处理临时 worktree 和分支。
 
 ```bash
-acpx-dispatch revise "$TASK" "$REPO/.git/orchestrate/$TASK-rev.md" --repo "$REPO"
+acpx --cwd "$WT" "$WORKER" sessions close "$TASK"
 ```
 
-It reuses the recorded worker, mode, absolute `--cwd`, and permission flags, does not
-re-pass `--model`, and keeps `--ttl 3600`. Without the script, rerun the initial
-prompt command from [routing.md](routing.md) with the same flags and `-s "$TASK"`.
+确认 worktree 和分支由当前任务创建，且所有有价值的改动均已合入后，才移除这两个已验收的临时目标。`git worktree remove --force` 仅用于仍包含已集成改动、且已确认可以丢弃的 worker worktree。删除临时分支用 `git branch -d`，Git 拒绝时保留分支。按相同原则清理本次派发产生的提示和补丁文件。全局 ACP 会话维护须另获用户授权，`sessions prune` 会跨仓库匹配该适配器的已关闭记录。
 
-Note that if the queue owner exited after idle TTL and the adapter cannot resume
-or load the prior ACP session, `acpx` may create a fresh backend session under the
-same local record. Revision prompts must still re-state scope, prohibitions, and
-acceptance criteria (and include full handoff context if needed).
+## 修订
 
-Start a new session/worktree only when the original run used `exec`, the session was
-already closed, you are switching workers, or context has drifted (when starting
-fresh on prior changes, reuse `"$WT"` or pass the prior patch). After two
-unsuccessful attempts, close the session (`acpx --cwd "$WT" <worker> sessions close "$TASK"`)
-and diagnose or implement on the host, or get a `codex` `hard`-tier read-only
-second opinion via `acpx-dispatch run codex <task> <file> --mode read-only`.
+用 `acpx-dispatch revise "$TASK" "$T" --repo "$REPO"` 复用可写任务的原 worktree、会话和权限配置。提示里写明失败的检查或验收项，并重申允许修改的文件和限制。底层会话过期后可能失去历史，必要时在修订提示补齐上下文。切换 worker、重新派发只读任务或原会话已关闭时，使用新任务名并明确已有成果的位置。

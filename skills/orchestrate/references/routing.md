@@ -1,8 +1,8 @@
 # Routing and tiers
 
-Everything in this file runs on the **executor machine** (via the computer MCP's
-`run_command`), where `acpx`, the adapters, and `~/.acpx/config.json` live. See
-"Executor machine" in [../SKILL.md](../SKILL.md).
+Run these commands in the local shell by default, where `acpx`, the adapters,
+and `~/.acpx/config.json` are available. For a remote-only workspace or toolchain,
+see [Remote executor](remote-executor.md).
 
 ## Workers
 
@@ -14,9 +14,9 @@ overrides global `~/.acpx/config.json` settings (`agents`, `mcpServers`, etc.).
 | Worker | `acpx` Agent (`~/.acpx/config.json`) | Effort Config Key | Notes |
 | --- | --- | --- | --- |
 | `codex` | `codex` (`codex-acp`) | `reasoning_effort` | Primary backend worker and `hard`-tier second brain. Supports `--model` and `reasoning_effort` (`low`/`medium`/`high`/`xhigh`/`max`, subject to model options). |
-| `claude` | `claude` (`claude-agent-acp`) | `effort` | Claude Code on the executor, configured for API mode there (its own API key, model, and quota; no wrapper needed); the user may call it `cc-api`, but the worker name is `claude`. Low-priority odd jobs only; never assign `hard` tier. Effort values (`low`/`medium`/`high`/`max`, subject to model options). `acpx` isolates Claude user settings by default (`settingSources: ["project", "local"]`), which drops the API `env` in the executor's `~/.claude/settings.json` and fails with `Authentication required` (verified). `acpx-dispatch` therefore exports `ACPX_CLAUDE_INCLUDE_USER_SETTINGS=1` for `claude` unless it is already set; raw `acpx` calls must set it too. Keep the executor's user-level Claude settings free of hooks, plugins, or a global `CLAUDE.md` that would make the worker orchestrate. |
-| `grok` | `grok` (`grok agent stdio`) | `reasoning_effort` | Low-priority odd jobs and live web/X lookups. Supports `--model` and `reasoning_effort` (`low`/`medium`/`high`/`xhigh`). Configure directly as `["grok", "agent", "stdio"]` in `~/.acpx/config.json` (do not wrap in `env ...`, which breaks `acpx`'s built-in Grok auth detection). |
-| `agy` | `agy` (`agy acp` or built-in `antigravity`) | `thought_level` | Primary frontend and writing worker. Writable tasks only in a worktree (`in-place` is refused). Model fixed by agy's own settings; omit `--model`. `thought_level` (`low`/`medium`/`high`/`xhigh`) is advertised by the adapter; usually leave the default. |
+| `claude` | `claude` (`claude-agent-acp`) | `effort` | Claude Code in API mode, also called `cc-api`. Give it well-scoped implementation of ordinary complexity and bulk chores. Effort values include `low`, `medium`, `high`, and `max`, subject to model options. See API settings below. |
+| `grok` | `grok` (`grok agent stdio`) | `reasoning_effort` | Optional live web/X lookups and supplemental second opinions. Supports `--model` and `reasoning_effort` (`low`/`medium`/`high`/`xhigh`). Register the direct command `["grok", "agent", "stdio"]` so the built-in auth detection works. |
+| `agy` | `agy` (`agy acp` or built-in `antigravity`) | `thought_level` | Primary frontend and writing worker. Writable tasks only in a worktree (`in-place` is refused). Use the ACP session's model selection, which can differ from the interactive CLI profile. Omit `--model` with the dispatch wrapper. Use `--effort` to select a level exposed by the adapter. |
 
 ## Permissions
 
@@ -61,7 +61,9 @@ Set the mode with `--config-option mode=<value>` on `exec`, or
 bypass the policy; prefer a worktree when the boundary matters. Strict isolation of
 adapter MCP tools still needs an OS sandbox.
 
-Raw recipe (fallback):
+Raw recipe for troubleshooting. Use the wrapper for routine dispatch. `T` is the
+absolute task file path on the machine running the adapter. For direct `claude`
+calls, apply the API settings below.
 
 ```bash
 # Writable worktree + persistent session
@@ -71,7 +73,7 @@ git -C "$REPO" worktree add -b "agent/$TASK" "$WT" "$BASE" &&
 acpx --cwd "$WT" --format json --ttl 3600 [--model "<model>"] <worker> sessions new --name "$TASK" &&
 acpx --cwd "$WT" --format json <worker> set <effort-key> <effort> -s "$TASK" &&
 acpx --cwd "$WT" --format json --approve-all --non-interactive-permissions fail \
-  --suppress-reads --timeout 1800 --ttl 3600 <worker> -s "$TASK" -f "$REPO/.git/orchestrate/$TASK.md" \
+  --suppress-reads --timeout 1800 --ttl 3600 <worker> -s "$TASK" -f "$T" \
   > "/tmp/$TASK.events.jsonl"
 
 # Read-only exec
@@ -79,7 +81,7 @@ acpx --cwd "$REPO" --format json --approve-reads --non-interactive-permissions d
   --no-terminal --permission-policy '{"autoApprove":["read","search"],"defaultAction":"deny"}' \
   --suppress-reads --timeout 1800 [--model "<model>"] <worker> exec \
   [--config-option mode=<read-only-mode>] [--config-option <effort-key>=<effort>] \
-  -f "$REPO/.git/orchestrate/$TASK.md" > "/tmp/$TASK.events.jsonl"
+  -f "$T" > "/tmp/$TASK.events.jsonl"
 
 # stopReason and final report (text after the last tool call)
 jq -rR 'fromjson? | .result.stopReason? // empty' "/tmp/$TASK.events.jsonl" | tail -1
@@ -101,15 +103,17 @@ advertised by the adapter/model):
 | Worker | `hard` | `complex` | `simple` |
 | --- | --- | --- | --- |
 | `codex` | `xhigh` | `high` | `medium` |
-| `agy` | `high` | adapter default | adapter default |
+| `agy` | `high` | `high` | `medium` |
 | `claude` | — | `high` | adapter default |
 | `grok` | — | `high` | adapter default |
 
-`codex` at `hard` tier is the second brain (read-only cross-checks); `complex`
-handles both medium and complex backend implementation. `agy` runs frontend and
-writing at `complex` with its default `thought_level`; raise it to `high` only for a
-hard frontend task. `claude` and `grok` are low-priority odd-job workers and default
-to `simple`; use `complex` only when a chore genuinely needs it.
+Choose a tier for the worker's assignment. Use `codex` at `hard` for read-only
+cross-checks and `complex` for independently verifiable backend implementation.
+Pass `--effort medium` to `acpx-dispatch` for routine frontend and writing tasks with a defined scope. Pass `--effort high` for complex visual work or debugging.
+Use `claude` with its adapter default for ordinary tasks and increase effort only
+when the task requires it. Use the adapter's default for most `grok` lookups.
+These settings apply to workers. The main Codex session uses its own model and
+reasoning settings.
 
 How to pass model and effort in `acpx`:
 
@@ -119,7 +123,7 @@ How to pass model and effort in `acpx`:
   with `-s "$TASK"` without re-passing `--model` (so `acpx` preserves
   `desired_config_options`). `acpx-dispatch --model/--effort` does this.
 - **Stateless one-shot (`exec`, read-only tasks)**:
-  `acpx ... [--model "<model>"] <worker> exec [--config-option <effort-key>=<effort>] -f "$REPO/.git/orchestrate/$TASK.md"`.
+  `acpx ... [--model "<model>"] <worker> exec [--config-option <effort-key>=<effort>] -f "$T"`.
 
 ## Personal configuration
 
@@ -135,6 +139,13 @@ Register adapters in `~/.acpx/config.json`:
   }
 }
 ```
+
+For `claude` in API mode, `acpx` normally loads project and local settings only.
+If the API environment is configured in `~/.claude/settings.json`, omitting user
+settings can cause `Authentication required`. The wrapper defaults
+`ACPX_CLAUDE_INCLUDE_USER_SETTINGS` to `1` for `claude`. Use the same setting
+for raw calls when those credentials are needed. Keep enabled hooks and global
+Claude guidance compatible with the worker's limited assignment.
 
 Personal tier -> model ID mappings and role overrides belong in the user's own global
 agent rules (for example `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`) or repository
