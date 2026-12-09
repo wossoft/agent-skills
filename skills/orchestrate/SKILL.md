@@ -1,119 +1,16 @@
 ---
 name: orchestrate
-description: >
-  Coordinate non-trivial engineering work from Codex, Antigravity, or Claude
-  Code. The current user-facing session owns task breakdown, dispatch via
-  acpx-dispatch, low-cost subagent progress tracking for every batch, acceptance,
-  revisions, integration, and delivery. Handle small clear edits and Q&A directly.
+description: >-
+  Coordinate engineering work across agents in Codex, Antigravity, or Claude
+  Code when the user requests delegation or the work spans modules or business
+  flows. Handle small edits and ordinary questions directly.
 ---
 
 # Orchestrate
 
-用户在哪个客户端发起编排，当前直接和用户对话的会话就是本轮唯一编排者。按自己的 [客户端执行指南](references/hosts.md) 启动后台派发和巡检，按下文完成拆解、契约、验收和交付。收到新要求时及时同步给受影响的 worker。
+1. **拆分。** 主控先看仓库规则、工作区状态和依赖。共享接口先明确契约，再派发依赖任务。按用户指定分工或参考 [路由](references/routing.md) 选 worker，用 [任务模板](references/task-template.md) 定义范围和可验证的结果。
+2. **派发。** 将任务单写入 Git 元数据目录的 `orchestrate/`（`git rev-parse --path-format=absolute --git-path orchestrate`）。运行 `acpx-dispatch run <worker> <task> <绝对任务单路径> --repo <仓库>`。PATH 中找不到时用本 skill 的 `scripts/acpx-dispatch`。按需查 [客户端](references/hosts.md) 或 [远程执行](references/remote-executor.md)。
+3. **跟进。** 保留任务名、负责人、工作区和后台命令 ID。独立任务可并行推进。短任务由主控通过完成通知或 `progress` 跟进。长任务、多路并发或缺少可靠通知时，可安排一个轻量 subagent 只读巡检整批任务。用户纠正方向时，停止偏离的工作并通知受影响的 worker。遇到阻塞、变更分工或完成验收时简短汇报。
+4. **验收。** 主控取真实退出码，按 [验收与合入](references/review.md) 核对结果并亲自验证。缺口明确时用 `revise`，否则根据证据换人或接手。接手前确认旧写入已停止。交付时说明结果、分工、验证和未验证项。
 
-编排者、ACP worker 和巡检是本轮任务中分配的角色。收到 ACP 任务单的会话遵守 Worker 契约；接到巡检任务的 subagent 只跟踪进度。若用户要求在另一会话接手已在运行的任务，先核对已有任务名、工作区和运行状态，再继续推进，避免重复派发。
-
-先读仓库规则、查看 `git status`，按需用 `rg` 定位入口、相关文件和检查命令。边界明确就派发，细读留给 worker。契约或风险不清时，仅补查影响拆分和验收的部分，必要时通过 `acpx-dispatch` 派只读调研。纯问答和写任务单反而更慢的局部小改动（如单文件少量修改）由编排者直接处理；跨文件改动、需要独立验证或可并行拆分的任务一律派发。即使目标 worker 与当前编排者属于同一客户端，需要 worktree 隔离、并发执行或独立上下文时，仍应通过 `acpx-dispatch` 派发。
-
-## Worker 能力路由与并发分工
-
-按专长派给本机 ACP worker，适配器权限与模型档位详见 [适配器权限与模型档位](references/routing.md)：
-
-| Worker | 定位 | 适用任务与默认档位 |
-| --- | --- | --- |
-| `codex` | 主力复杂后端 & 第二大脑 | 复杂后端实现（默认 `complex`/`high`：核心业务逻辑、状态机/权限/并发、数据库与迁移、服务端重构、疑难根因诊断、核心规则测试）；高风险架构审查、计划交叉复核或只读第二意见（`hard`/`xhigh` + `--mode read-only`）。 |
-| `claude` | 主力工程实现（默认执行者，`cc-api`） | **默认承接所有边界清晰的工程编码任务**：常规前端工程实现（页面/组件业务逻辑、状态管理、表格/表单交互、API 契约绑定、类型修复、多文件批量改动与文案/枚举/变体联动）、中大型模块实现与重构、常规后端 CRUD、测试补齐、脚本与配置整理（默认 adapter default，复杂任务 `--effort high`）。**原地续改首选**：唯一可安全走 `--mode in-place` 的 worker，依赖主工作区未提交改动的连续追改默认派给 `claude`。 |
-| `agy` | 主力视觉设计与文档 | **聚焦强审美/视觉与写作任务**：高保真新页面视觉还原、设计系统与配色方案、复杂响应式/CSS 动效与排版调优、视觉走查、文档/README/`DESIGN.md`/Skill 与提示词撰写（常规 `--effort medium`，复杂视觉 `--effort high`）。**反过载约束**：纯前端逻辑、API 绑定、常规表单表格页、跨文件批量替换**不派给 `agy`**，改派 `claude`。**硬限制**：可写任务只能走默认 `worktree`（拒绝 `in-place`），且**禁止传 `--model`**。 |
-
-### 路由决策顺序（按任务性质优先，避免 `agy` 过载与 `claude` 空转）
-
-派发前按以下顺序自上而下匹配，命中即定，不再只凭“前端/后端”粗粒度归类：
-
-1. **需要基于主工作区未提交改动做增量追改（`--mode in-place`）** → 直接派给 **`claude --mode in-place`**（串行；`agy` 禁止 `in-place`，`codex` 原地写存在绕过策略风险）。
-2. **强视觉/审美/复杂 CSS 响应式与动效设计、视觉走查，或文档/规范/Skill/提示词撰写**（且可走 `worktree`）→ 派给 **`agy`**。
-3. **复杂后端业务、数据库迁移、疑难根因排障，或高风险只读架构审查/第二意见** → 派给 **`codex`**。
-4. **其余所有边界清晰的编码实现（含绝大多数前端页面逻辑、API 绑定、跨文件批量改动、重构、常规后端、测试与脚本）** → 默认派给 **`claude`**。
-
-### 并发与解耦规则
-
-- **先查现场再派发**：先读仓库规则并查看 `git status`，确定依赖、已有未提交改动和项目验证要求。每份任务单写明目标、允许修改的文件范围、基线、禁令、验收标准和允许执行的验证命令。
-- **跨模块契约先行**：派发接口绑定前，先核对请求/响应结构（含分页、错误码）及适用的生成客户端和类型，写入每份相关任务单。契约尚未敲定时，可先并行派发不依赖该契约的路由、布局、页面骨架或独立后端模型。
-- **独立边界才并发**：只有可独立验收的任务才同一回合并发派发。同一仓库的并发写任务必须各占独立 `worktree`，并明确互不重叠的文件所有权。
-- **前端大任务按视觉/工程并行拆单**：同一前端需求若同时包含视觉/样式重构与数据接入或多页适配，优先按互不重叠的文件边界拆成 `agy`（核心 UI 组件视觉与响应式样式）+ `claude`（状态逻辑、API 绑定、其余页面批量适配）双路并发，避免 `agy` 单点积压、`claude` 空转。
-- **高风险任务交叉印证**：面对复杂架构拍板或疑难排障，可同一回合并行派发两个 `--mode read-only` worker（例如 `codex` `hard` + `claude` 或 `agy`）交叉对比结论。
-- **严禁递归派发**：worker 只完成自己的任务并直接向编排者回报。每份任务单底部必须完整保留 [任务模板](references/task-template.md) 中的 `Worker 契约`。
-
-## 本机派发与沙箱约定
-
-1. **会话前置检查**：首次编排时用 `command -v acpx jq git && acpx --version` 检查本机工具，确认 `acpx-dispatch` 可调用（优先 PATH，否则调用本 skill 下的 `scripts/acpx-dispatch`）。只有仓库或工具链位于远程机器时才阅读 [远程执行说明](references/remote-executor.md)。遇到复杂路由或易踩坑的派发前，按需查阅 [实战经验沉淀](references/lessons.md)。
-2. **落盘任务单**：通过 `git -C "$REPO" rev-parse --path-format=absolute --git-path orchestrate` 获取任务单目录（主 worktree 下通常为 `$REPO/.git/orchestrate/`）。为任务取短 slug 名称 `TASK`（匹配 `^[a-z0-9][a-z0-9._-]*$`，不含 `/`），基于 [任务模板](references/task-template.md) 写入 `$TASK.md`。
-3. **按需选择执行模式**：
-
-   ```bash
-   # 1. 可写任务（默认）：基于 HEAD 创建独立 worktree 与持久会话
-   acpx-dispatch run codex <task> <abs-task-file> --repo <repo>
-
-   # 2. 原地可写（仅当任务强依赖主工作区未提交改动时；严格串行，agy 禁止）
-   acpx-dispatch run claude <task> <abs-task-file> --repo <repo> --mode in-place
-
-   # 3. 只读诊断 / 审查 / 调研：无状态 exec + 适配器自身只读模式
-   acpx-dispatch run codex <task> <abs-task-file> --repo <repo> --mode read-only
-   ```
-
-   - `worktree` 只包含 `HEAD` 上的版本，不包含主工作区未提交改动。**严禁**为了凑 `worktree` 而擅自 `git commit` 或 `git stash` 用户现有改动；可将所需上下文写入任务单，或确认安全后串行使用 `--mode in-place`。
-   - 派发原地或只读任务前，记录执行目录的 `HEAD`、暂存和未暂存改动、未跟踪文件哈希，用于验收。
-   - 原地模式下 `codex` 原生写路径可能绕过权限策略，边界敏感时一律用 `worktree`。
-
-## 后台派发与进度追踪
-
-1. 用客户端的后台命令能力启动 `acpx-dispatch run` 或 `revise`。独立任务并发启动，`run` 使用新任务名，`revise` 沿用原任务名。编排者按任务保留后台命令 ID，用它获取真实退出码和输出。命令若已同步退出，直接记录工具返回的结果。
-2. **每批派发后启动一个低成本 subagent 负责进度巡检**（并行批次或预计耗时较长的任务必启；极短单任务可按需跳过）。同批并发任务共用一个巡检。返工和新增任务交给仍活跃的巡检，已结束且仍需跟进时再启动一个新的。只传绝对仓库路径、任务名、派发脚本路径、运行记录目录配置（如 `ACPX_DISPATCH_HOME` 有覆盖）和巡检职责。各客户端的模型、等待方式与调用约定见 [客户端执行指南](references/hosts.md)。
-3. 巡检用 `acpx-dispatch progress <task> --repo <repo>` 查看活动，启动时尚无记录则等下一轮。首次观察到有效状态、状态变化、出现错误或持续无活动时回报任务名、轮次及证据。按客户端指南的等待方式以合理间隔（如 30–60 秒）检查，由编排者通知停止；若巡检提前退出且无需续跟，不必强行重启。巡检仅执行只读操作，禁止修改文件，也不调用 `report`、修订、取消或合入。
-4. 编排者可并行准备验收。根据后台命令状态逐项验收，命令退出即处理，不等整批跑完。巡检显示的「已结束」只代表最终汇报文件已生成，不替代后台命令的真实退出码。命令退出后可用 `acpx-dispatch report` 重读本轮汇总（只读展示，不改写产物；`rc=?` 只是占位）。进度长时间无变化时核对真实命令状态和本轮 stderr，再决定是否继续等待或接手。若巡检工具或低成本模型不可用，编排者接手 `progress` 并说明降级。所有任务验收完成后通知仍活跃的巡检退出，再结束当前回合。
-
-### 退出码判读
-
-- `0` 正常结束（仍需检查是否存在部分权限被拒）
-- `1` 执行错误
-- `2` 参数错误
-- `3` 单轮超时
-- `4` 无对应会话
-- `5` 权限请求全部被拒
-- `6` 只读任务越权修改了工作区
-- `130` 中断
-
-遇到 `3`、`5`、`6` 时**严禁盲目自动重试**，必须先读取产物日志和改动现场查明原因再决策。
-
-若在首轮提示发送前就因会话或配置错误退出（`sessions new` 与参数设置失败时脚本会自动回滚本次新建的 worktree、分支、会话与记录），依据命令输出修正原因并确认无活跃进程后重派；若回滚未完全清理，保留现场并用新任务名重派。`revise` 仅用于已成功配置的可写会话。
-
-## 实证验收、打回修订与合入
-
-严格执行 [验收与合入](references/review.md) 流程。
-
-### 反盲信铁律
-
-**绝不只凭退出码 `0` 或 worker 的自述汇总就判定通过**。编排者必须逐项核验：
-1. 实际退出码、`stopReason` 与 ACP 错误/拒绝统计（可用 `acpx-dispatch report <task> --repo <repo>` 重读）。
-2. 核对基线、暂存状态和实际改动。worktree 核对 HEAD、完整 diff 与新增文件；原地和只读任务对照派发前的状态。
-3. 编排者在任务执行目录亲自运行适用的检查；只读任务核对原始证据和验收标准。
-
-### 决策与收尾
-
-- **验收通过**：只读任务交付结论，原地任务复验当前工作区并关闭命名会话。worktree 任务按以下步骤合入。
-  1. 先核对主工作区 `git status --short` 与暂存/未暂存 diff，确认无冲突后再在 `$WT` 生成 `--binary --full-index` 补丁。
-  2. 在主工作区执行 `git apply --check` 和 `git apply`（保留用户已有 Git index，不隐式动暂存区）。
-  3. 在主工作区复验检查通过后，先关闭本任务的命名会话，再清理本任务已确认可丢弃的临时产物。
-- **验收失败**：编排者根据证据在打回和接手之间直接决策，先保留已有产出。
-  - 缺口清晰、适合 worker 继续完成时，写修订单，附失败证据、预期结果、文件范围、禁令和检查命令。可写任务通过 `acpx-dispatch revise <task> <abs-rev-file> --repo <repo>` 在原 worktree 和会话续跑；只读任务重跑时用新任务名。修订完成后重新验收。
-  - 修复更快、涉及编排者负责的契约、worker 不可用或反复失败时，编排者可立即接手。若同类失败重复发生，先查根因，避免盲目再派。动手前确认派发命令已退出；确需终止时，可写会话用 `acpx --cwd <dir> <worker> cancel -s <task>` 协作取消，只读任务通过后台命令工具中断。确认停止后在原隔离 worktree 修复，原地任务保留用户已有改动后在原工作区修复。按同一标准验收并复验。
-- **交付汇报**：报告必须明确列出（1）交付结果摘要、（2）各 worker 与编排者的分工（若编排者写了实质性代码须说明原因）、（3）实际执行的检查命令、执行目录与结果、（4）未验证的运行时/浏览器/设备行为及残余风险。未经用户明确授权，绝不执行 `git commit`、`git push` 或发布操作。
-
-## 复盘与受控自进化
-
-- **触发信号**：仅当本轮编排出现以下任一情况时触发，顺利完成的常规任务不额外展开：
-  1. 同一任务返工 ≥ 2 次；
-  2. 路由选错 worker 或任务拆分粒度失衡，导致明显返工或阻塞；
-  3. 遇到新的 `acpx`、权限模式、`worktree` 或沙箱相关问题；
-  4. 用户在执行过程中明确纠正了拆解、派发或验收流程。
-- **提议而非静默改写**：触发时在交付汇报末尾附 **1–3 条最小改动建议**（写清问题现象、根因与拟修改文件），等待用户确认后再执行编辑。**严禁未经用户确认自动修改 skill 文件，也严禁软化编排者“边界明确即派发 / 反盲信验收”等核心红线。**
-- **分层沉淀**：可跨项目复用的路由经验、提示词避坑与环境备忘，优先精炼写入 [实战经验沉淀](references/lessons.md)（写入前合并去重、清理过时条目，不记录一次性业务项目细节）；仅当核心流程或红线规则本身需要调整时才修改本 `SKILL.md`。用户也可随时通过 `/learn` 触发经验沉淀。
+**写入边界。** 并发写入用从 HEAD 创建的独立 worktree，分配互不重叠的范围。依赖未提交改动时，优先用 `claude --mode in-place` 在原工作区串行写入。只读任务用 `--mode read-only`。原地和只读任务先记录工作区基线。未经授权，不暂存、提交、推送、发布或 stash 用户改动。
