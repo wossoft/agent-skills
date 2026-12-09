@@ -2,7 +2,7 @@
 
 ## 验收
 
-- 主控读取实际退出码、`stopReason`、ACP 错误和报告。退出 `0` 时仍可能有部分权限请求被拒绝。超时或失败时先查原因和部分成果。
+- 原生子代理以终态通知和最终报告为交付信号。ACP 作业读取实际退出码、`stopReason`、ACP 错误和报告。退出 `0` 时仍可能有部分权限请求被拒绝。超时或失败时先查原因和部分成果。
 - 在任务所在机器检查实际改动，包括未跟踪文件。可写 worktree 确认 HEAD 等于创建时的 `BASE`（见派发输出或运行记录）。原地和只读任务对照派发前的 HEAD、暂存及未暂存 diff、未跟踪文件哈希。只读任务须单独核对暂存区。
 - 按任务单核对改动范围并亲自运行相关验证。需要调整交付范围时先取得用户确认。
 
@@ -28,6 +28,6 @@ git -C "$REPO" apply "$PATCH"
 
 ## 修订与收尾
 
-用 `acpx-dispatch revise "$TASK" "$T" --repo "$REPO"` 复用可写任务的会话、工作区和权限。换 worker、重派只读任务或原会话已关闭时用新任务名。
+已定位且主控能直接完成的小修，由主控收尾。原生子代理确需续做时可用 `followup_task`。ACP 可写任务仍适合由原 worker 修订时，用 `acpx-dispatch revise "$TASK" "$T" --repo "$REPO" --timeout "$TIMEOUT"` 复用会话、工作区和权限，`TIMEOUT` 为单轮超时秒数。换 worker、重派 ACP 只读任务或原会话已关闭时用新任务名。
 
-验收后对可写任务运行 `acpx --cwd "$WT" "$WORKER" sessions close "$TASK"`，原地任务的 `WT` 为原工作区。仅清理本任务创建且已确认可丢弃的 worktree、分支和临时文件。先确认有价值的改动已合入，再移除 worktree。删除分支用 `git branch -d`，Git 拒绝时保留。全局 `sessions prune` 跨仓库操作，需另获授权。
+验收后对 ACP 可写任务运行 `acpx --cwd "$WT" "$WORKER" sessions close "$TASK"`，原地任务的 `WT` 为原工作区。仅清理本任务创建且已确认可丢弃的 worktree、分支和临时文件。先确认有价值的改动已合入，再移除 worktree。删除分支用 `git branch -d`，Git 拒绝时保留。全局 `sessions prune` 跨仓库操作，需另获授权。
