@@ -1,23 +1,17 @@
 # 客户端执行
 
-## Codex 原生子代理
+## Codex
 
-用 `spawn_agent` 交给子代理直接执行，传入任务单、绝对工作区路径、允许写入的范围、验收条件和截止时间。并发写入前由主控准备独立 worktree 并记录起始 HEAD。子代理遇到需要主控决策的阻塞时主动回报，完成时提交最终报告。
+- Codex 编排者用 `spawn_agent` 启动派发用的轻量 subagent（显式指定当前环境可用的低成本轻量模型与低思考档位，如 `reasoning_effort: "low"`，避免继承高配主模型；若已配置专用轻量 agent 角色则直接选用），用完成通知或 `wait_agent` 接收终态报告。续派用 `followup_task`。
+- subagent 使用下方命令运行指定任务书。记录实际退出码，读取 `acpx-dispatch report <task> --repo <仓库>`，向编排者回传任务 ID、实际工作区、产物位置、验证结果和未完成项。派发失败、作业失败或超时则回传错误和已有成果，重派前确认原作业已停止写入。
 
-主控保持当前轮次，使用运行环境允许的 `wait_agent` 时长等待终态通知。单次等待到期且任务仍在预算内时，继续等待即可。任务截止仍未结束时可用 `interrupt_agent` 中断，接手前确认写入已停止。
+## Antigravity 与 Claude Code（直接后台运行）
 
-## Antigravity 原生子代理
-
-用 `invoke_subagent` 后台派发，子代理完成或阻塞时由系统自动唤醒主控，无需轮询。多文件/跨模块只读调研优先派 `research` 子代理，避免污染主上下文；非跨 CLI 的独立实现或并行复核派 `self` 子代理，并发写入时设 `Workspace: "branch"` 或 `"share"` 隔离，并在验收后合入改动再清理（`manage_subagents`）。续做已有子代理任务时用 `send_message` 复用其会话。
-
-## ACP 后台作业
-
-主控直接启动 `acpx-dispatch`，保留作业 ID，等待退出并取实际退出码和报告。用 `--timeout <秒>` 设置单轮超时。仅在到期或出现异常时用 `progress` 或客户端作业状态排查。超时后需要接手时，先确认原会话已停止写入，必要时取消仍在运行的请求。
+编排者直接通过后台命令调用 `acpx-dispatch run <worker> <task> <绝对任务单路径> --repo <仓库> --timeout <秒>`，无需额外套一层派发 subagent。PATH 中找不到时用本技能的 `scripts/acpx-dispatch`。只读用 `--mode read-only`，依赖未提交改动时优先用 `claude --mode in-place` 串行执行。按需查 [路由](routing.md) 和 [远程执行](remote-executor.md)。作业退出后取实际退出码并运行 `acpx-dispatch report <task> --repo <仓库>` 验收；异常或超时用 `progress` 排查，接手或重派前确认原作业已停止写入。
 
 | 客户端 | 启动与等待 |
 | --- | --- |
-| Codex | 需要并行时用 `exec_command` 短暂等待后交还命令会话 ID，再用 `write_stdin` 等退出。等待调用提前返回且任务仍在预算内时，继续等待。 |
 | Antigravity | 用 `run_command` 设短 `WaitMsBeforeAsync` 后台启动并配 `NotificationTimeoutSeconds`，完成时由系统自动唤醒回传结果；仅超时、异常排查或中止时用 `manage_task`。Neon 只读计划模式下改用可执行命令的会话。 |
 | Claude Code | `Bash` 设置 `run_in_background: true`，从完成通知取结果。 |
 
-Claude Code 派发 `claude` 遇到嵌套会话拒绝时，仅在该命令环境中清理触发拒绝的变量（如 `CLAUDECODE`）。缺少直接等待能力时可前台等待。若外部作业需要异步运行，且原生子代理可可靠回报终态，可让轻量代理启动一次命令、等待退出并转交退出码和报告。
+Claude Code 遇到嵌套会话拒绝时，仅在该命令环境中清理触发变量（如 `CLAUDECODE`）。

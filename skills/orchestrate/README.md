@@ -1,6 +1,6 @@
 # orchestrate
 
-在 Codex、Antigravity 或 Claude Code 中评估是否值得拆分任务。可用 Codex 原生子代理直接做，也可用 ACP 派发给指定 worker。完整流程见 [SKILL.md](SKILL.md)。
+编排者按任务决定自行完成或拆分委派。Codex 委派时，由原生 subagent 通过 acpx-dispatch 发送任务书并回传执行报告；Antigravity 和 Claude Code 由编排者直接后台调用 acpx-dispatch。编排者负责验收。完整流程见 [SKILL.md](SKILL.md)。
 
 ## 安装
 
@@ -14,7 +14,7 @@ npx skills add . --skill orchestrate --agent codex --agent antigravity-cli --age
 
 ## 使用
 
-`T` 是按 [任务模板](references/task-template.md) 准备的任务单绝对路径。
+下例从执行端运行 ACP 作业。在 Codex 中，这些命令由原生子代理运行；在 Antigravity 和 Claude Code 中，由编排者直接后台运行。`T` 是按 [任务模板](references/task-template.md) 准备的任务单绝对路径。
 
 ```bash
 acpx-dispatch run codex "$TASK" "$T" --repo "$REPO" --timeout 900
