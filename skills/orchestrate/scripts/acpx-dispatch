@@ -15,12 +15,16 @@ usage() {
   acpx-dispatch run <worker> <任务名> <提示词文件> [选项]
   acpx-dispatch revise <任务名> <提示词文件> [--repo <路径>] [--timeout <秒>] [--ttl <秒>]
   acpx-dispatch report <任务名> [--repo <路径>]   重新打印最近一轮的汇总
+  acpx-dispatch accept <任务名> [--repo <路径>]   标记最近一轮已通过独立验收
   acpx-dispatch progress <任务名> [--repo <路径>] 运行中的进度：时长、最近活动、计划、最近工具调用、最新输出、当前改动
+  acpx-dispatch list [--repo <路径>] [--all]      当前任务及最近 5 分钟结束的任务
+  acpx-dispatch watch [--repo <路径>] [--all] [--interval <秒>]  持续刷新，默认 3 秒
   acpx-dispatch --install                          软链到 $INSTALL_TARGET
 
 worker: $WORKERS
 
 run 选项:
+  --title <描述>      列表中的任务说明（可选）
   --mode worktree|in-place|read-only
                       worktree（默认）：基于 HEAD 的独立 worktree + 持久会话，--approve-all
                       in-place：原工作区 + 持久会话，仅放行读/改文件，禁用终端（须串行）
@@ -32,7 +36,7 @@ run 选项:
   --ttl <秒>          会话后台进程空闲存活时间，默认 3600（保证验收期间返工仍续用原会话）
 
 产物目录: $RUNS_HOME/<仓库名>/<任务名>/
-  meta.env  started-<轮次>  events-<轮次>.jsonl  stderr-<轮次>.log  final-<轮次>.md  （final.md 指向最近一轮）
+  meta.env  started-<轮次>  end-<轮次>  accepted-<轮次>  events-<轮次>.jsonl  stderr-<轮次>.log  final-<轮次>.md  （final.md 指向最近一轮）
 退出码: 同 acpx（0 完成，1 错误，3 超时，4 无会话，5 权限全部被拒，130 中断）；
   2 参数错误；6 只读任务改动了工作区。
 EOF
@@ -67,10 +71,15 @@ claude_env() {
   return 0
 }
 
-# 工作区快照：HEAD + 已跟踪改动 + 未跟踪文件哈希，用于识别只读任务的越权改动
+# 工作区快照：HEAD + 暂存区改动 + 已跟踪改动 + 未跟踪文件哈希，用于识别只读任务的越权改动
 snapshot() {
+  printf '=== HEAD ===\n'
   git -C "$1" rev-parse HEAD
+  printf '=== CACHED ===\n'
+  git -C "$1" diff --cached --binary
+  printf '=== WORKTREE ===\n'
   git -C "$1" diff HEAD --binary
+  printf '=== UNTRACKED ===\n'
   git -C "$1" ls-files -o --exclude-standard -z | (cd "$1" && xargs -0 shasum 2>/dev/null)
 }
 
@@ -117,6 +126,8 @@ send_round() {
   while IFS= read -r f; do perms+=("$f"); done < <(perm_flags "$MODE")
   [ "$MODE" = read-only ] && before=$(snapshot "$CWD")
   local start; start=$(date +%s)
+  LC_ALL=C ps -p "$$" -o lstart= > "$RUN/process-$round"
+  printf '%s\n' "$$" > "$RUN/pid-$round"
   echo "$start" > "$RUN/started-$round"
   acpx --cwd "$CWD" --format json "${perms[@]}" --suppress-reads --timeout "$TIMEOUT" --ttl "$TTL" \
     ${MODEL_ARGS[@]+"${MODEL_ARGS[@]}"} "$WORKER" "$@" > "$events" 2> "$errlog" < /dev/null
@@ -125,10 +136,13 @@ send_round() {
   ln -sf "final-$round.md" "$RUN/final.md"
   summarize "$round" "$rc" "$(( $(date +%s) - start ))"
   if [ "$MODE" = read-only ] && [ "$before" != "$(snapshot "$CWD")" ]; then
-    echo "!! 违规：只读任务改动了工作区（对比 git diff HEAD 与未跟踪文件哈希）"
+    echo "!! 违规：只读任务改动了工作区（对比 HEAD、暂存区、工作区改动与未跟踪文件哈希）"
     git -C "$CWD" status --short
-    return 6
+    rc=6
   fi
+  # 在只读检查后原子发布最终退出码，避免监控读到半条记录。
+  printf '%s %s\n' "$(date +%s)" "$rc" > "$RUN/.end-$round-$$" &&
+    mv "$RUN/.end-$round-$$" "$RUN/end-$round"
   return "$rc"
 }
 
@@ -158,7 +172,9 @@ summarize() { # <轮次> <rc> <耗时> [readonly]
   [ "$MODE" = worktree ] && echo "worktree: ${CWD}（分支 agent/${TASK}，基线 ${BASE}）"
   local errs; errs=$(jq -rR 'fromjson? | select(.error?) | .error.data.details? // .error.message' "$events" 2>/dev/null | sort | uniq -c)
   [ -n "$errs" ] && { echo "-- ACP 错误/拒绝"; echo "$errs"; }
-  if [ "$MODE" != read-only ]; then
+  if [ "$MODE" = worktree ] && [ ! -e "$CWD/.git" ]; then
+    echo "-- 原 worktree 已移除，跳过当前改动检查"
+  elif [ "$MODE" != read-only ]; then
     echo "-- 改动"
     git -C "$CWD" status --short
     [ "$MODE" = worktree ] && [ "$(git -C "$CWD" rev-parse HEAD)" != "$BASE" ] && echo "!! 警告：worker 擅自创建了提交"
@@ -166,7 +182,10 @@ summarize() { # <轮次> <rc> <耗时> [readonly]
   echo "-- 最终汇报"
   if [ "$ro" = readonly ]; then
     printf '%s\n' "$final_text"
-    if { [ "$2" != 0 ] && [ "$2" != "?" ]; } || [ -z "$final_text" ]; then echo "-- stderr 末尾"; tail -20 "$errlog"; fi
+    if { [ "$2" != 0 ] && [ "$2" != "?" ]; } || [ -z "$final_text" ]; then
+      echo "-- stderr 末尾"
+      [ -f "$errlog" ] && tail -20 "$errlog" || true
+    fi
   else
     cat "$final"; echo
     if { [ "$2" != 0 ] && [ "$2" != "?" ]; } || [ ! -s "$final" ]; then echo "-- stderr 末尾"; tail -20 "$errlog"; fi
@@ -183,10 +202,11 @@ load_run() { # <任务名> <仓库>
 }
 
 parse_common() {
-  REPO=$PWD TIMEOUT=1800 TTL=3600 MODE=worktree MODEL="" EFFORT=""
+  TITLE="" REPO=$PWD TIMEOUT=1800 TTL=3600 MODE=worktree MODEL="" EFFORT=""
   while [ $# -gt 0 ]; do
     case $1 in
       --repo) REPO=$2; shift 2 ;;
+      --title) [ $# -ge 2 ] || die "--title 缺少描述"; TITLE=$2; shift 2 ;;
       --timeout) TIMEOUT=$2; shift 2 ;;
       --ttl) TTL=$2; shift 2 ;;
       --mode) MODE=$2; shift 2 ;;
@@ -229,6 +249,7 @@ cmd_run() {
   {
     printf 'WORKER=%q\nTASK=%q\nMODE=%q\nCWD=%q\nREPO=%q\nBASE=%q\n' "$WORKER" "$TASK" "$MODE" "$CWD" "$root" "$BASE"
   } > "$RUN/meta.env"
+  [ -z "$TITLE" ] || printf '%s\n' "$TITLE" > "$RUN/title"
 
   MODEL_ARGS=(); [ -n "$MODEL" ] && MODEL_ARGS=(--model "$MODEL")
   local ekey mopt; ekey=$(effort_key "$WORKER"); mopt=$(mode_option "$WORKER" "$MODE")
@@ -275,7 +296,21 @@ cmd_report() {
   local task=$1; shift
   parse_common "$@"
   load_run "$task" "$REPO"
-  summarize "${ROUND:-1}" "?" "?" readonly
+  local round=${ROUND:-1} rc="?" elapsed="?"
+  local end_ts code start_ts extra
+  if [ -f "$RUN/end-$round" ]; then
+    read -r end_ts code extra < "$RUN/end-$round"
+    if [[ $end_ts =~ ^[0-9]{1,18}$ && $code =~ ^[0-9]{1,3}$ && -z $extra ]] && (( 10#$code <= 255 )); then
+      rc=$((10#$code))
+      if [ -f "$RUN/started-$round" ]; then
+        read -r start_ts < "$RUN/started-$round"
+        if [[ $start_ts =~ ^[0-9]{1,18}$ ]] && (( 10#$end_ts >= 10#$start_ts )); then
+          elapsed=$((10#$end_ts - 10#$start_ts))
+        fi
+      fi
+    fi
+  fi
+  summarize "$round" "$rc" "$elapsed" readonly
 }
 
 # 运行中的进度快照：轮次、时长、最近活动、计划、最近工具调用、最新输出与当前改动。只读，可随时调用。
@@ -323,9 +358,18 @@ case ${1:-} in
     src="${BASH_SOURCE[0]}"; src="$(cd "$(dirname "$src")" && pwd)/$(basename "$src")"
     mkdir -p "$(dirname "$INSTALL_TARGET")" && ln -s "$src" "$INSTALL_TARGET" && echo "已安装 $INSTALL_TARGET -> $src"
     exit 0 ;;
-  run) shift; cmd_run "$@" ;;
-  revise) shift; cmd_revise "$@" ;;
+  list|watch|accept)
+    command -v python3 >/dev/null || die "list/watch/accept 需要 Python 3"
+    src=${BASH_SOURCE[0]}
+    while [ -L "$src" ]; do
+      link=$(readlink "$src") || exit 2
+      case "$link" in /*) src=$link ;; *) src="$(dirname "$src")/$link" ;; esac
+    done
+    exec python3 "$(dirname "$src")/dispatch_monitor.py" "$RUNS_HOME" "$@" ;;
+  # 长任务期间脚本可能被原地更新。在当前已解析的分支内退出，避免 Bash 按旧偏移继续读取。
+  run) shift; cmd_run "$@"; exit $? ;;
+  revise) shift; cmd_revise "$@"; exit $? ;;
   report) shift; cmd_report "$@" ;;
   progress) shift; cmd_progress "$@" ;;
-  *) die "未知命令: ${1}（run / revise / report / progress）" ;;
+  *) die "未知命令: ${1}（run / revise / report / accept / progress / list / watch）" ;;
 esac

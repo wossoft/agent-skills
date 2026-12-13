@@ -215,6 +215,151 @@ class DispatchTests(unittest.TestCase):
         self.assertIn('## 改动文件\nok', r.stdout)
         self.assertFalse(final_path.exists())
 
+    def test_report_replays_final_status_and_elapsed_time(self):
+        repo = ('--repo', str(self.repo))
+        self.dispatch('run', 'claude', 'job', str(self.task), *repo)
+        self.dispatch('revise', 'job', str(self.task), *repo, FAKE_RC='3')
+        run = self.run_dir('job')
+        start = int((run / 'started-2').read_text())
+        (run / 'end-2').write_text(f'{start + 42} 3\n')
+        report = self.dispatch('report', 'job', *repo)
+        self.assertIn('第 2 轮: rc=3 stopReason=end_turn (42s)', report.stdout)
+        (run / 'end-2').unlink()
+        legacy = self.dispatch('report', 'job', *repo)
+        self.assertIn('rc=?', legacy.stdout)
+        self.assertIn('## 改动文件', legacy.stdout)
+
+    def test_index_only_change_is_recorded_as_read_only_violation(self):
+        (self.repo / 'base').write_text('user edit\n')
+        repo = ('--repo', str(self.repo))
+        result = self.dispatch('run', 'claude', 'check', str(self.task), *repo,
+                               '--mode', 'read-only', FAKE_BODY='git add base')
+        self.assertEqual(result.returncode, 6, result.stdout)
+        self.assertIn('rc=6', self.dispatch('report', 'check', *repo).stdout)
+
+    def test_accept_applies_only_to_reviewed_round(self):
+        repo = ('--repo', str(self.repo))
+        self.dispatch('run', 'claude', 'job', str(self.task), *repo)
+        for _ in range(2):
+            result = self.dispatch('accept', 'job', *repo)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('已验收', self.dispatch('list', *repo).stdout)
+        (self.run_dir('job') / 'final-1.md').unlink()
+        self.assertNotEqual(self.dispatch('accept', 'job', *repo).returncode, 0)
+        self.assertIn('待核实', self.dispatch('list', *repo).stdout)
+        self.dispatch('revise', 'job', str(self.task), *repo)
+        output = self.dispatch('list', *repo).stdout
+        self.assertIn('待验收', output)
+        self.assertNotIn('已验收', output)
+        self.dispatch('revise', 'job', str(self.task), *repo, FAKE_RC='3')
+        self.assertNotEqual(self.dispatch('accept', 'job', *repo).returncode, 0)
+        self.assertIn('超时', self.dispatch('list', *repo).stdout)
+
+    def test_accept_requires_complete_evidence_from_matching_repository(self):
+        repo = ('--repo', str(self.repo))
+        self.dispatch('run', 'agy', 'job', str(self.task), *repo)
+        other = self.root / 'other' / 'repo'
+        other.mkdir(parents=True)
+        subprocess.run(['git', 'init', '-q', str(other)], check=True)
+        self.assertNotEqual(self.dispatch('accept', 'job', '--repo', str(other)).returncode, 0)
+        run = self.run_dir('job')
+        for name in ('end-1', 'events-1.jsonl', 'final-1.md'):
+            with self.subTest(name=name):
+                path = run / name
+                original = path.read_bytes()
+                path.unlink()
+                self.assertNotEqual(self.dispatch('accept', 'job', *repo).returncode, 0)
+                path.write_bytes(original)
+        self.assertIn('待验收', self.dispatch('list', *repo).stdout)
+
+    def test_monitor_tracks_revisions_and_filters_history_and_other_repositories(self):
+        repo = ('--repo', str(self.repo))
+        self.dispatch('run', 'claude', 'ui', str(self.task), *repo, '--title', '套餐页面')
+        result = self.dispatch('list', *repo)
+        self.assertIn('套餐页面 · 待验收', result.stdout)
+        self.dispatch('revise', 'ui', str(self.task), *repo, FAKE_RC='3')
+        result = self.dispatch('list', *repo)
+        self.assertIn('超时', result.stdout)
+        self.assertNotIn('待验收', result.stdout)
+        (self.run_dir('ui') / 'end-2').write_text('123 3')
+        self.assertNotIn('套餐页面', self.dispatch('list', *repo).stdout)
+        self.assertIn('套餐页面', self.dispatch('list', '--all', *repo).stdout)
+        other = self.root / 'other' / 'repo'
+        other.mkdir(parents=True)
+        subprocess.run(['git', 'init', '-q', str(other)], check=True)
+        self.assertNotIn('套餐页面', self.dispatch('list', '--all', '--repo', str(other)).stdout)
+
+    def test_monitor_handles_legacy_model_failure_and_interrupted_dispatch(self):
+        repo = ('--repo', str(self.repo))
+        self.dispatch('run', 'codex', 'api', str(self.task), *repo, '--mode', 'read-only')
+        run = self.run_dir('api')
+        (run / 'end-1').unlink()
+        (run / 'pid-1').unlink()
+        (run / 'events-1.jsonl').write_text('{"result":{"stopReason":"end_turn"}}\n')
+        (run / 'final-1.md').write_text(
+            "Warning: Model metadata for `x` not found. Defaulting to fallback metadata.\n\n"
+            "The 'x' model is not supported when using Codex with a ChatGPT account.")
+        self.assertIn('账号不支持该模型', self.dispatch('list', *repo).stdout)
+        (run / 'final-1.md').unlink()
+        (run / 'pid-1').write_text(str(os.getpid()))
+        (run / 'process-1').write_text('not this process')
+        result = self.dispatch('list', *repo)
+        self.assertIn('待核实', result.stdout)
+        self.assertNotIn('运行中', result.stdout)
+
+    def test_review_quoting_model_error_is_not_a_failed_dispatch(self):
+        repo = ('--repo', str(self.repo))
+        diagnostic = "The 'x' model is not supported when using Codex with a ChatGPT account."
+        stop = '{"result":{"stopReason":"end_turn"}}\n'
+        for worker in ('claude', 'agy', 'codex'):
+            result = self.dispatch('run', worker, worker, str(self.task), *repo, '--mode', 'read-only')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            run = self.run_dir(worker)
+            (run / 'events-1.jsonl').write_text(stop)
+            (run / 'final-1.md').write_text(diagnostic if worker != 'codex' else '审查引用：\n' + diagnostic)
+        self.assertEqual(self.dispatch('list', *repo).stdout.count('待验收'), 3)
+
+        (run / 'final-1.md').write_text(diagnostic)
+        self.assertIn('账号不支持该模型', self.dispatch('list', *repo).stdout)
+        (run / 'events-1.jsonl').write_text(
+            '{"params":{"update":{"sessionUpdate":"tool_call"}}}\n' + ' ' * 70000 + '\n' + stop)
+        self.assertEqual(self.dispatch('list', *repo).stdout.count('待验收'), 3)
+
+    def test_watch_discovers_running_workers_and_interrupt_only_stops_monitor(self):
+        import signal
+        import time
+        repo = ['--repo', str(self.repo)]
+        def launch(*args):
+            proc = subprocess.Popen(['bash', str(SCRIPT), *args, *repo], env=dict(
+                self.env, FAKE_BODY='while [ ! -f "$FAKE_LOG/release" ]; do sleep 0.1; done'),
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            self.addCleanup(proc.communicate, timeout=10)
+            return proc
+        watch = launch('watch', '--interval', '1')
+        self.addCleanup(watch.terminate)
+        output = watch.stdout.readline()
+        self.assertIn('0 个任务', output)
+        workers = [launch('run', worker, worker + '-task', str(self.task), '--mode', 'read-only')
+                   for worker in ('claude', 'agy')]
+        self.addCleanup((self.log / 'release').touch)
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            line = watch.stdout.readline()
+            if not line:
+                break
+            output += line
+            if 'claude-task' in output and 'agy-task' in output:
+                break
+        watch.send_signal(signal.SIGINT)
+        self.assertEqual(watch.wait(timeout=5), 0)
+        self.assertIn('claude-task', output)
+        self.assertIn('agy-task', output)
+        self.assertIn('运行中 2', self.dispatch('list', *repo).stdout)
+        (self.log / 'release').touch()
+        for worker in workers:
+            self.assertEqual(worker.wait(timeout=10), 0)
+        self.assertEqual(self.dispatch('list', *repo).stdout.count('待验收'), 2)
+
     def test_propagates_acpx_exit_code(self):
         r = self.dispatch('run', 'codex', 't1', str(self.task), '--repo', str(self.repo), FAKE_RC='3')
         self.assertEqual(r.returncode, 3)
