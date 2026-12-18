@@ -1,6 +1,6 @@
 # orchestrate
 
-默认优先委派 Claude 实现，编排者独立验收。Codex、Antigravity 和 Claude Code 优先直接后台派发。Codex 缺少完成通知通道时用原生 subagent 中转。完整流程见 [SKILL.md](SKILL.md)。
+主控根据每项任务的复杂度、风险和所需能力自主[选择 worker](references/routing.md)，并独立验收。Codex、Antigravity 和 Claude Code 优先直接后台派发。Codex 缺少完成通知通道时用原生 subagent 中转。完整流程见 [SKILL.md](SKILL.md)。
 
 ## 安装
 

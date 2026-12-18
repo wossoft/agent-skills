@@ -194,11 +194,14 @@ summarize() { # <轮次> <rc> <耗时> [readonly]
 
 load_run() { # <任务名> <仓库>
   local root
+  [[ $1 =~ ^[a-z0-9][a-z0-9._-]*$ ]] || die "无效任务名: $1"
   root=$(git -C "$2" rev-parse --show-toplevel 2>/dev/null) || die "不是 git 仓库: $2"
   RUN="$RUNS_HOME/$(basename "$root")/$1"
   [ -f "$RUN/meta.env" ] || die "找不到任务记录: $RUN"
   # shellcheck source=/dev/null
-  . "$RUN/meta.env"
+  REPO="" TASK=""
+  . "$RUN/meta.env" || die "无法读取任务记录: $RUN"
+  [ "$REPO" = "$root" ] && [ "$TASK" = "$1" ] || die "任务记录与请求的仓库或任务名不匹配: $RUN"
 }
 
 parse_common() {
@@ -236,16 +239,19 @@ cmd_run() {
 
   local root; root=$(git -C "$REPO" rev-parse --show-toplevel 2>/dev/null) || die "不是 git 仓库: $REPO"
   RUN="$RUNS_HOME/$(basename "$root")/$TASK"
-  [ -e "$RUN" ] && die "任务名已存在: ${RUN}（换个名字，或确认后删除旧记录）"
-  BASE=$(git -C "$root" rev-parse HEAD)
+  BASE=$(git -C "$root" rev-parse HEAD) || die "无法获取仓库 HEAD"
+  mkdir -p "$(dirname "$RUN")" || die "无法创建记录目录"
+  mkdir "$RUN" || die "任务名已存在或目录不可写: $RUN（同名仓库请使用不同任务名）"
   CWD=$root
   if [ "$MODE" = worktree ]; then
     CWD="$(cd "$(dirname "$root")" && pwd)/$(basename "$root")-wt/$TASK"
     [ -n "$(git -C "$root" status --porcelain)" ] && echo "注意：主工作区有未提交改动，worktree 基于 HEAD，看不到这些改动" >&2
-    git -C "$root" worktree add -q -b "agent/$TASK" "$CWD" "$BASE" || die "创建 worktree 失败"
+    git -C "$root" worktree add -q -b "agent/$TASK" "$CWD" "$BASE" || {
+      rmdir "$RUN"
+      die "创建 worktree 失败"
+    }
   fi
   [ -f "$CWD/.acpxrc.json" ] && echo "注意：$CWD/.acpxrc.json 会覆盖全局 acpx 配置" >&2
-  mkdir -p "$RUN"
   {
     printf 'WORKER=%q\nTASK=%q\nMODE=%q\nCWD=%q\nREPO=%q\nBASE=%q\n' "$WORKER" "$TASK" "$MODE" "$CWD" "$root" "$BASE"
   } > "$RUN/meta.env"
